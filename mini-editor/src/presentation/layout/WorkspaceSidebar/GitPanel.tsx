@@ -254,8 +254,9 @@ export function GitPanel() {
       return;
     }
     if (item.type === "canvas" || item.path.startsWith("canvases/canvas-")) {
-      const canvasId = item.id.replace("canvas-", "");
-      openPanel(PANEL_TYPES.CANVAS_EDITOR, { canvasId }, { title: item.title, singleton: true });
+      const prefixed = item.id.startsWith("canvas-") ? item.id : `canvas-${item.id}`;
+      const numericId = parseOrHashId(prefixed, "canvas-");
+      openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: numericId }, { title: item.title || "Untitled Canvas", singleton: true });
       return;
     }
   };

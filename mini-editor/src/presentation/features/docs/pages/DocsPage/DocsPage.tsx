@@ -8,6 +8,7 @@ import { type RootState, type AppDispatch } from "@/presentation/store";
 import { setPageTitle } from "@/presentation/store/appSlice";
 import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
+import { addRecent } from "../../utils/recentDocs";
 import { useDocs } from "../../hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation, useRestoreDocsFromServerMutation, type DeleteScope } from "@/infrastructure/api/docsApi";
 import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
@@ -158,8 +159,9 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
         lastSync: null,
         status: 0,
       }).unwrap();
+      addRecent({ id: doc.id, title: doc.title || "Untitled" });
       if (panelMode) {
-        openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled" });
+        openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
       } else {
         navigate(`/docs/${doc.id}`);
       }

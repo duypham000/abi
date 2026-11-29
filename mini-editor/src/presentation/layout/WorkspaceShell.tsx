@@ -19,7 +19,7 @@ import { useRef, useMemo, useEffect, lazy, Suspense, useCallback } from "react";
 import { useSelector } from "react-redux";
 import { AppBar } from "@/presentation/components/AppBar";
 import { GoldenLayoutContext } from "./golden/GoldenLayoutContext";
-import { componentMap, useOpenPanel, GoldenLayoutHostDiv } from "./golden/GoldenLayoutHost";
+import { componentMap, useOpenPanel, useUpdatePanelTitle, GoldenLayoutHostDiv } from "./golden/GoldenLayoutHost";
 import { useGoldenLayoutSetup } from "./golden/useGoldenLayoutSetup";
 import { useGLExtensions } from "./golden/useGLExtensions";
 import { defaultLayoutConfig } from "./golden/defaultLayout";
@@ -105,6 +105,7 @@ export function WorkspaceShell() {
   dropToggleRef.current   = ext._handleDropToggle   as (s: unknown) => void;
 
   const openPanel = useOpenPanel(layout);
+  const updatePanelTitle = useUpdatePanelTitle(layout);
 
   // Listen for cross-window "open panel in main window" events emitted by popup windows
   useEffect(() => {
@@ -170,6 +171,7 @@ export function WorkspaceShell() {
   const ctxValue = useMemo(() => ({
     layout,
     openPanel,
+    updatePanelTitle,
     loadPreset:           ext.loadPreset,
     resetLayout:          ext.resetLayout,
     reorderActiveTab:     ext.reorderActiveTab,
@@ -178,7 +180,7 @@ export function WorkspaceShell() {
     togglePanelScroll:    ext.togglePanelScroll,
     toggleDropOnHeader:   ext.toggleDropOnHeader,
     registerDragSource:   ext.registerDragSource,
-  }), [layout, openPanel, ext]);
+  }), [layout, openPanel, updatePanelTitle, ext]);
 
   return (
     <GoldenLayoutContext.Provider value={ctxValue}>

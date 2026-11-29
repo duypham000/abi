@@ -165,7 +165,7 @@ export function DocRightPanel({ doc, onMetadataChange, onSeriesIdChange, activeT
 
   useEffect(() => {
     metaRef.current = parseDocMetadata(doc.metadata);
-  }, [doc.id]);
+  }, [doc.id, doc.metadata]);
 
   const handleMetaChange = useCallback((meta: DocMetadata) => {
     metaRef.current = meta;

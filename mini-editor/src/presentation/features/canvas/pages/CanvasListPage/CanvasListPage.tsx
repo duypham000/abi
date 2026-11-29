@@ -10,6 +10,7 @@ import { useRestoreCanvasesFromServerMutation } from "@/infrastructure/api/canva
 import type { DeleteScope } from "@/infrastructure/api/docsApi";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import { useCanvas } from "../../hooks/useCanvas";
+import { EMPTY_SCENE } from "../../hooks/useCanvasEditor";
 import CanvasList from "../../components/CanvasList";
 import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
@@ -127,13 +128,13 @@ export default function CanvasListPage({ panelMode }: CanvasListPageProps) {
   const handleNewCanvas = async () => {
     const newCanvas = await createCanvas({
       title: "Untitled Canvas",
-      scene: null,
+      scene: JSON.stringify(EMPTY_SCENE),
       metadata: null,
       lastSync: null,
       status: 1,
     });
     if (panelMode) {
-      openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: newCanvas.id }, { title: newCanvas.title ?? "Canvas" });
+      openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: newCanvas.id }, { title: newCanvas.title || "Untitled Canvas", singleton: true });
     } else {
       navigate(`/canvas/${newCanvas.id}`);
     }

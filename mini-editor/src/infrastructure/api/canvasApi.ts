@@ -209,6 +209,7 @@ export const canvasApi = baseApi.injectEndpoints({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           : { error: result.error as any };
       },
+      providesTags: ["Canvas"],
     }),
 
     getCanvasById: builder.query<CanvasDto, number>({
@@ -251,10 +252,11 @@ export const canvasApi = baseApi.injectEndpoints({
     }),
 
     updateCanvas: builder.mutation<CanvasDto, { id: number; body: CanvasRequest }>({
-      queryFn: async ({ id, body }, _api, _extraOptions, fetchWithBaseQuery) => {
+      queryFn: async ({ id, body }, api, _extraOptions, fetchWithBaseQuery) => {
         if (isTauri()) {
           try {
             const data = await updateCanvasInSqlite(id, body);
+            api.dispatch(canvasApi.util.upsertQueryData("getCanvasById", id, data));
             return { data };
           } catch (err: unknown) {
             return { error: { status: 500, statusText: String(err), data: String(err) } };
@@ -265,10 +267,13 @@ export const canvasApi = baseApi.injectEndpoints({
           method: "PUT",
           body,
         });
-        return result.data
-          ? { data: result.data as CanvasDto }
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          : { error: result.error as any };
+        if (result.data) {
+          const updated = result.data as CanvasDto;
+          api.dispatch(canvasApi.util.upsertQueryData("getCanvasById", id, updated));
+          return { data: updated };
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return { error: result.error as any };
       },
       invalidatesTags: (_res, _err, { id }) => [
         { type: "Canvas" as const, id },

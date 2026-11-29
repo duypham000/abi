@@ -14,7 +14,8 @@ import {
   remapLocalId,
   type OutboxItem,
 } from "./outboxService";
-import { cacheDoc } from "./docCacheService";
+import { linkRemoteDocToLocal } from "./docCacheService";
+import { parseOrHashId } from "@/core/utils/idUtils";
 import { getAccessToken } from "./authBridge";
 import { getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
@@ -55,6 +56,7 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
       : "DRAFT";
   const payload = {
     title: rawPayload.title || "Untitled",
+    slug: rawPayload.slug || item.local_id,
     content: rawPayload.content ?? "",
     status: statusVal,
   };
@@ -70,9 +72,10 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
     const json = await res.json();
     const remoteDoc = json?.data ?? json;
     if (remoteDoc?.id) {
+      const localNumId = parseOrHashId(item.local_id, "doc-");
       // Remap local_id → backend_id for any pending follow-up ops
       await remapLocalId("doc", item.local_id, remoteDoc.id);
-      await cacheDoc(remoteDoc);
+      await linkRemoteDocToLocal(localNumId, remoteDoc, { force: true });
     }
     return;
   }
@@ -83,7 +86,7 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
   }
 
   if (item.op === "update") {
-    const res = await authFetch(`/docs/${backendId}`, {
+    const res = await authFetch(`/docs/${payload.slug || backendId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     });
@@ -92,7 +95,9 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
     }
     const json = await res.json();
     const remoteDoc = json?.data ?? json;
-    if (remoteDoc) await cacheDoc(remoteDoc);
+    if (remoteDoc) {
+      await linkRemoteDocToLocal(backendId, remoteDoc, { force: true });
+    }
     return;
   }
 

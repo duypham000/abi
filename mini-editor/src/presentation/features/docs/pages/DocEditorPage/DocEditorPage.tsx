@@ -152,7 +152,7 @@ interface DocEditorPageProps {
 export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPageProps) {
   const params = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { openPanel } = useLayoutManager();
+  const { openPanel, updatePanelTitle } = useLayoutManager();
 
   const docId = docIdProp ?? Number(params.id);
   const dispatch = useDispatch<AppDispatch>();
@@ -349,14 +349,23 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const handleTitleChange = useCallback(
     (newTitle: string) => {
       baseHandleTitleChange(newTitle);
+      if (panelMode && docId > 0) {
+        updatePanelTitle(PANEL_TYPES.DOC_EDITOR, { id: docId }, newTitle || "Untitled");
+      }
       if (!hasGit) return;
       if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
       checkStatusTimerRef.current = setTimeout(() => {
         checkCurrentFileStatus(undefined, newTitle);
       }, 500);
     },
-    [baseHandleTitleChange, checkCurrentFileStatus, hasGit]
+    [baseHandleTitleChange, panelMode, docId, updatePanelTitle, checkCurrentFileStatus, hasGit]
   );
+
+  useEffect(() => {
+    if (panelMode && docId > 0 && doc?.title !== undefined) {
+      updatePanelTitle(PANEL_TYPES.DOC_EDITOR, { id: docId }, doc.title || "Untitled");
+    }
+  }, [panelMode, docId, doc?.title, updatePanelTitle]);
 
   useEffect(() => {
     if (doc?.id && hasGit) {
@@ -891,7 +900,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     });
     if ("data" in result && result.data?.id) {
       if (panelMode) {
-        openPanel(PANEL_TYPES.DOC_EDITOR, { id: result.data.id }, { title: result.data.title ?? "Document" });
+        openPanel(PANEL_TYPES.DOC_EDITOR, { id: result.data.id }, { title: result.data.title || "Untitled", singleton: true });
       } else {
         navigate(`/docs/${result.data.id}`);
       }

@@ -336,6 +336,7 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
     }
   }
   const localId = `doc-${nextId}`;
+  const slug = req.slug || localId;
   const title = req.title || "Untitled";
   const content = req.content ?? null;
   const metadata = req.metadata ?? null;
@@ -346,9 +347,9 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
 
   if (db) {
     await db.execute(
-      `INSERT INTO docs (local_id, backend_id, title, content, metadata, plain_text, series_id, status, updated_at, is_dirty, content_hash, synced_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
-      [localId, nextId, title, content, metadata, plainText, seriesId, status, ts, localHash]
+      `INSERT INTO docs (local_id, backend_id, slug, title, content, metadata, plain_text, series_id, status, updated_at, is_dirty, content_hash, synced_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+      [localId, nextId, slug, title, content, metadata, plainText, seriesId, status, ts, localHash]
     );
   }
 
@@ -363,6 +364,7 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
     lastSync: ts,
     createdBy: null,
     yjsState: null,
+    slug,
     localHash,
     syncedHash: null,
   };
@@ -407,6 +409,7 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
            plain_text = ?,
            series_id = ?,
            status = ?,
+           slug = COALESCE(NULLIF(slug, ''), ?),
            content_hash = ?,
            synced_hash = ?,
            is_dirty = ?,
@@ -419,6 +422,7 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
           mergedPlainText,
           mergedSeriesId,
           mergedStatus,
+          req.slug || existingRow.local_id,
           localHash,
           existingSync.syncedHash,
           isDirtyVal,

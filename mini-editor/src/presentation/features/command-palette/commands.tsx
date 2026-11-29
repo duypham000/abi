@@ -69,11 +69,50 @@ const SETTINGS_SECTIONS: { section: string; label: string; icon: ReactNode }[] =
 
 async function createNewDoc(ctx: CommandContext) {
   try {
-    const { createDocInSqlite } = await import("@/infrastructure/tauri/docCacheService");
-    const doc = await createDocInSqlite({ title: "Untitled", content: null, metadata: null, lastSync: null, status: 0 });
-    ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Document" });
+    const { store } = await import("@/presentation/store");
+    const { docsApi } = await import("@/infrastructure/api/docsApi");
+    const { addRecent } = await import("@/presentation/features/docs/utils/recentDocs");
+    const doc = await store
+      .dispatch(
+        docsApi.endpoints.createDoc.initiate({
+          title: "Untitled",
+          content: null,
+          metadata: null,
+          lastSync: null,
+          status: 0,
+        })
+      )
+      .unwrap();
+    addRecent({ id: doc.id, title: doc.title || "Untitled" });
+    ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
   } catch (err) {
     console.error("[Command Palette New Doc] failed:", err);
+  }
+}
+
+async function createNewCanvas(ctx: CommandContext) {
+  try {
+    const { store } = await import("@/presentation/store");
+    const { canvasApi } = await import("@/infrastructure/api/canvasApi");
+    const { EMPTY_SCENE } = await import("@/presentation/features/canvas/hooks/useCanvasEditor");
+    const canvas = await store
+      .dispatch(
+        canvasApi.endpoints.createCanvas.initiate({
+          title: "Untitled Canvas",
+          scene: JSON.stringify(EMPTY_SCENE),
+          metadata: null,
+          lastSync: null,
+          status: 1,
+        })
+      )
+      .unwrap();
+    ctx.openPanel(
+      PANEL_TYPES.CANVAS_EDITOR,
+      { id: canvas.id },
+      { title: canvas.title || "Untitled Canvas", singleton: true }
+    );
+  } catch (err) {
+    console.error("[Command Palette New Canvas] failed:", err);
   }
 }
 
@@ -94,6 +133,14 @@ export const COMMANDS: Command[] = [
     keywords: "create document add",
     icon: <FilePlusIcon size={ICON} />,
     run: createNewDoc,
+  },
+  {
+    id: "canvas:new",
+    title: "New Canvas",
+    category: "Create",
+    keywords: "create canvas whiteboard draw add",
+    icon: <FrameIcon size={ICON} />,
+    run: createNewCanvas,
   },
 
   ...SETTINGS_SECTIONS.map(({ section, label, icon }) => ({
