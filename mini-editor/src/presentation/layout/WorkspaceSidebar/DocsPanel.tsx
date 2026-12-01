@@ -47,7 +47,13 @@ export function DocsPanel() {
         lastSync: null,
         status: 0,
       }).unwrap();
-      openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Document" });
+      if (!doc?.id) {
+        console.error("[DocsPanel New Doc] missing doc.id:", doc);
+        return;
+      }
+      addRecent({ id: doc.id, title: doc.title || "Untitled" });
+      setRecent(getRecent());
+      openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled" });
     } catch (err) {
       console.error("[DocsPanel New Doc] failed:", err);
     }

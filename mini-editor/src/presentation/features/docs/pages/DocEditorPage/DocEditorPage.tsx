@@ -152,7 +152,7 @@ interface DocEditorPageProps {
 export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPageProps) {
   const params = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { openPanel } = useLayoutManager();
+  const { openPanel, closePanel } = useLayoutManager();
 
   const docId = docIdProp ?? Number(params.id);
   const dispatch = useDispatch<AppDispatch>();
@@ -199,11 +199,18 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     triggerSave,
     runWithSaveStatus,
     getLatestSnapshot,
+    applyExternalSyncedDoc,
+    setCollabActive,
   } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
 
-  const initialFetchDoneRef = useRef(false);
-  if (doc && !isFetching) initialFetchDoneRef.current = true;
-  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current);
+  const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
+  if (initialFetchDoneRef.current.docId !== docId) {
+    initialFetchDoneRef.current = { docId, done: false };
+  }
+  if (doc && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
 
   const { openDocPopup } = useDocPopup();
   const [deleteDoc] = useDeleteDocMutation();
@@ -278,22 +285,71 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   }, [manifest, fileHistory, docId, doc?.slug, doc?.backendUuid, gitFilePath]);
 
   // Yjs real-time collaboration is only activated when document exists online on backend or git
-  const needsGitSync = Boolean(!isLoading && !isCheckingRemote && docId > 0 && isDocOnGit && !isSavedOnline);
+  const needsGitSync = Boolean(
+    !isLoading &&
+    !isCheckingRemote &&
+    docId > 0 &&
+    isDocOnGit &&
+    !isSavedOnline &&
+    !doc?.backendUuid &&
+    !isDirty
+  );
   const { backendDocId: syncedBackendId, status: gitSyncStatus } = useGitDocSync(
     docId,
     gitFilePath,
     needsGitSync
   );
 
-  // Yjs real-time collaboration is only activated when document exists online on backend or has been synced from git
   // Chỉ kích hoạt Yjs khi doc đã xác nhận có trên server (isSavedOnline) hoặc đã sync từ Git (gitSyncStatus === "synced")
   const isOnlineDoc = Boolean(docId > 0 && (isSavedOnline || gitSyncStatus === "synced"));
 
-  const { collaboration } = useYjsCollaboration(
-    isOnlineDoc ? (syncedBackendId || doc?.backendUuid || docId) : -1,
+  // Stabilize room target ID and editor mode per docId to prevent mid-edit solo <-> collab remounting
+  const collabTargetRef = useRef<{ docId: number; targetId: number | string } | null>(null);
+  if (collabTargetRef.current?.docId !== docId) {
+    collabTargetRef.current = null;
+  }
+  if (isOnlineDoc && !collabTargetRef.current) {
+    collabTargetRef.current = {
+      docId,
+      targetId: syncedBackendId || doc?.backendUuid || docId,
+    };
+  }
+  const stableCollabTargetId = isOnlineDoc
+    ? (collabTargetRef.current?.targetId ?? syncedBackendId ?? doc?.backendUuid ?? docId)
+    : -1;
+
+  const { collaboration: rawCollaboration, isResolved: yjsResolved } = useYjsCollaboration(
+    stableCollabTargetId,
     authUser,
     isOnlineDoc
   );
+
+  // Lock editor mode once mounted for this docId if user already started editing in solo mode
+  const mountedModeRef = useRef<{ docId: number; mode: "solo" | "collab" } | null>(null);
+  if (mountedModeRef.current?.docId !== docId) {
+    mountedModeRef.current = null;
+  }
+  const readyToMountEditor =
+    !isLoading &&
+    !(isFetching && !initialFetchDoneRef.current.done) &&
+    !isCheckingRemote &&
+    (!isOnlineDoc || yjsResolved);
+
+  if (readyToMountEditor && !mountedModeRef.current) {
+    mountedModeRef.current = {
+      docId,
+      mode: rawCollaboration ? "collab" : "solo",
+    };
+  }
+  const effectiveCollab =
+    mountedModeRef.current?.mode === "solo" && isDirty ? null : rawCollaboration;
+
+  useEffect(() => {
+    setCollabActive(Boolean(effectiveCollab));
+  }, [effectiveCollab, setCollabActive]);
+
+  const collaboration = effectiveCollab;
+  const pageLoading = effectivelyLoading || isCheckingRemote || (isOnlineDoc && !yjsResolved);
 
   const checkCurrentFileStatus = useCallback(
     async (currentContent?: unknown, currentTitle?: string) => {
@@ -544,7 +600,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   };
 
   const docMeta = useMemo(() => parseDocMetadata(doc?.metadata ?? null), [doc?.metadata]);
-  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id]);
+  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id, doc?.content]);
 
   function handleSettingsChange(next: EditorSettings) {
     setEditorSettings(next);
@@ -637,7 +693,11 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
 
   async function handleDelete(scope: DeleteScope = "server") {
     await deleteDoc({ id: docId, scope });
-    navigate("/docs");
+    if (panelMode) {
+      closePanel(PANEL_TYPES.DOC_EDITOR, { id: docId });
+    } else {
+      navigate("/docs");
+    }
   }
 
   const [restoreDocsFromServer, { isLoading: isRestoringFromServer }] = useRestoreDocsFromServerMutation();
@@ -646,19 +706,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     try {
       const res = await restoreDocsFromServer({ ids: [docId] }).unwrap();
       if (res.restored.length > 0) {
-        const restored = res.restored[0];
-        const blocks = parseInitialBlocks(restored.content);
-        if (editorRef.current) {
-          try {
-            editorRef.current.replaceBlocks(editorRef.current.document, blocks);
-          } catch (e) {
-            console.warn("[DocEditor] replaceBlocks on restore failed:", e);
-          }
-          baseHandleBlocksChange(blocks);
-        }
-        if (restored.title && restored.title !== doc?.title) {
-          baseHandleTitleChange(restored.title);
-        }
+        applyExternalSyncedDoc(res.restored[0]);
         message.success("Đã khôi phục tài liệu từ Server!");
       } else {
         message.warning("Không tìm thấy bản lưu của tài liệu này trên Server.");
@@ -827,20 +875,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       );
       if (!matched) return;
 
-      if (matched.title && matched.title !== doc?.title) {
-        baseHandleTitleChange(matched.title);
-      }
-
-      if ((detail.reloadOpenEditor || !collaboration) && editorRef.current && matched.content) {
-        const blocks = parseInitialBlocks(matched.content);
-        if (blocks.length > 0) {
-          try {
-            editorRef.current.replaceBlocks(editorRef.current.document, blocks);
-            baseHandleBlocksChange(blocks);
-          } catch (err) {
-            console.warn("[DocEditor] replaceBlocks on agent backend sync failed:", err);
-          }
-        }
+      if ((detail.reloadOpenEditor || !collaboration) && matched.content) {
+        applyExternalSyncedDoc(matched);
       }
     };
 
@@ -848,7 +884,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     return () => {
       window.removeEventListener(AGENT_BACKEND_SYNCED_EVENT, onBackendSynced);
     };
-  }, [docId, doc?.backendUuid, doc?.slug, doc?.title, collaboration, baseHandleTitleChange, baseHandleBlocksChange]);
+  }, [docId, doc?.backendUuid, doc?.slug, collaboration, applyExternalSyncedDoc]);
 
   function handleCopyLink() {
     navigator.clipboard.writeText(window.location.href);
@@ -1116,7 +1152,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       )}
 
       <div className="doc-editor-content">
-        {effectivelyLoading ? (
+        {pageLoading ? (
           <Loading label="Đang tải tài liệu…" />
         ) : (
           <>

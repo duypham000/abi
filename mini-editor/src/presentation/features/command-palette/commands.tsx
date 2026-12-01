@@ -69,9 +69,19 @@ const SETTINGS_SECTIONS: { section: string; label: string; icon: ReactNode }[] =
 
 async function createNewDoc(ctx: CommandContext) {
   try {
-    const { createDocInSqlite } = await import("@/infrastructure/tauri/docCacheService");
-    const doc = await createDocInSqlite({ title: "Untitled", content: null, metadata: null, lastSync: null, status: 0 });
-    ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Document" });
+    const { docsApi } = await import("@/infrastructure/api/docsApi");
+    const doc = await ctx.dispatch(
+      docsApi.endpoints.createDoc.initiate({
+        title: "Untitled",
+        content: null,
+        metadata: null,
+        lastSync: null,
+        status: 0,
+      })
+    ).unwrap();
+    if (doc?.id) {
+      ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled" });
+    }
   } catch (err) {
     console.error("[Command Palette New Doc] failed:", err);
   }

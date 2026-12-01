@@ -20,7 +20,7 @@ export function useSyncDocs() {
         metadata: d.metadata ?? "",
         status: d.status === 1 ? "PUBLISHED" : "DRAFT",
         entity_type: "doc",
-        updated_at: new Date().toISOString(),
+        updated_at: d.updatedAt ?? d.lastSync ?? new Date(0).toISOString(),
         content_hash: await computeDocHash({ title: d.title, content: d.content, metadata: d.metadata }),
       }))
     );

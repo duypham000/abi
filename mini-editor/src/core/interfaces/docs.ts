@@ -34,6 +34,7 @@ export interface DocDto {
   remoteSyncNetworkError?: boolean;
   localHash?: string | null;
   syncedHash?: string | null;
+  updatedAt?: string | null;
   preview?: string | null;
   highlights?: Record<string, string[]> | null;
 }

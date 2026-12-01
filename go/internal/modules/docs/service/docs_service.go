@@ -56,8 +56,11 @@ func NewDocsService(docRepo repository.DocRepository, revRepo repository.Revisio
 }
 
 func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto.CreateDocRequest) (*dto.DocDto, error) {
-	if req.Slug != "" {
-		if existing, err := s.docRepo.FindBySlug(ctx, req.Slug); err == nil && existing != nil {
+	docID := uuid.New().String()
+	slug := strings.TrimSpace(req.Slug)
+
+	if slug != "" {
+		if existing, err := s.docRepo.FindBySlugAndOwner(ctx, slug, ownerID); err == nil && existing != nil {
 			existing.Title = req.Title
 			existing.Content = req.Content
 			if req.Status != "" {
@@ -70,11 +73,10 @@ func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto
 			result := dto.ToDocDto(existing)
 			return &result, nil
 		}
-	}
-
-	docID := uuid.New().String()
-	slug := strings.TrimSpace(req.Slug)
-	if slug == "" {
+		if collision, err := s.docRepo.FindBySlug(ctx, slug); err == nil && collision != nil {
+			slug = slug + "-" + docID[:8]
+		}
+	} else {
 		slug = generateSlug(req.Title) + "-" + docID[:8]
 	}
 
