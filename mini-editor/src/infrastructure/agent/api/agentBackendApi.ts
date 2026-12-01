@@ -1,5 +1,10 @@
 import { getAccessToken } from "@/infrastructure/tauri/authBridge";
-import { getGoRootUrl, isProxiedDevEnvironment } from "@/infrastructure/api/apiConfig";
+import {
+  getGoApiBaseUrl,
+  getGoRootUrl,
+  isProxiedDevEnvironment,
+  upgradeLegacyProdHttp,
+} from "@/infrastructure/api/apiConfig";
 
 export interface AgentBackendPendingApproval {
   id: string;
@@ -182,6 +187,21 @@ export interface AgentHarnessSummary {
   hookCount: number;
 }
 
+export interface AgentGatewayHealth {
+  status?: string;
+  service?: string;
+  timestamp?: string;
+  transport?: {
+    mode?: string;
+    target?: string;
+    socketPath?: string;
+    tcpUrl?: string;
+  };
+  agentReachable?: boolean;
+  agentStatus?: number;
+  agentError?: string;
+}
+
 export interface AgentHarnessesResponse {
   defaultHarnessId: string;
   activeHarnessId: string;
@@ -190,11 +210,29 @@ export interface AgentHarnessesResponse {
 }
 
 export function resolveAgentApiEndpoint(endpoint?: string): string {
-  const trimmed = (endpoint ?? "").trim() || "/api/v1/agent/chat";
+  const trimmed = upgradeLegacyProdHttp((endpoint ?? "").trim() || "/api/v1/agent/chat");
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  if (!isProxiedDevEnvironment() && (trimmed.startsWith("/api/") || trimmed.startsWith("/go/"))) {
+  if (!isProxiedDevEnvironment() && trimmed.startsWith("/")) {
+    const apiBase = getGoApiBaseUrl();
+    if (/^https?:\/\//i.test(apiBase)) {
+      if (trimmed.startsWith("/api/v1/")) {
+        return `${apiBase}${trimmed.slice("/api/v1".length)}`;
+      }
+      if (trimmed === "/api/v1") {
+        return apiBase;
+      }
+      if (trimmed.startsWith("/go/api/v1/")) {
+        return `${apiBase}${trimmed.slice("/go/api/v1".length)}`;
+      }
+      if (trimmed.startsWith("/go/v1/")) {
+        return `${apiBase}${trimmed.slice("/go/v1".length)}`;
+      }
+      if (trimmed.startsWith("/v1/")) {
+        return `${apiBase}${trimmed.slice("/v1".length)}`;
+      }
+    }
     const root = getGoRootUrl();
     if (root) {
       if (root.endsWith("/go") && trimmed.startsWith("/go/")) {
@@ -262,6 +300,11 @@ async function requestJson<T>(
     | null;
 
   if (!res.ok) {
+    if (!payload && (res.status === 502 || res.status === 503 || res.status === 504)) {
+      throw new Error(
+        `GemOps Agent daemon chưa chạy hoặc không kết nối được trên server (HTTP ${res.status})`
+      );
+    }
     const errMsg =
       payload?.message || payload?.error || `HTTP ${res.status} ${res.statusText}`;
     throw new Error(errMsg);
@@ -426,8 +469,8 @@ export function deleteAgentBackendSession(
 export function fetchAgentHealth(opts?: {
   apiEndpoint?: string;
   apiKey?: string;
-}): Promise<Record<string, unknown>> {
-  return requestJson<Record<string, unknown>>("/healthz", opts);
+}): Promise<AgentGatewayHealth> {
+  return requestJson<AgentGatewayHealth>("/healthz", opts);
 }
 
 export function fetchAgentMeta(opts?: {

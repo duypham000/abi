@@ -53,8 +53,7 @@ export function DocProperties({ doc, onMetadataChange, onSeriesIdChange, setting
 
   useEffect(() => {
     setMeta(parseDocMetadata(doc.metadata));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id]);
+  }, [doc.id, doc.metadata]);
 
   const visibleProps = meta.properties.filter((p) => !RESERVED_NAMES.has(p.key));
 

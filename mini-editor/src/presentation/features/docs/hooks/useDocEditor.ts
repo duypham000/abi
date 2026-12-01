@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useDispatch, useSelector } from "react-redux";
-import { useGetDocByIdQuery, useUpdateDocMutation } from "@/infrastructure/api/docsApi";
+import { docsApi, useGetDocByIdQuery, useUpdateDocMutation } from "@/infrastructure/api/docsApi";
 import {
   setDocSaveState,
   clearDocSaveState,
@@ -27,6 +27,7 @@ import {
 } from "@/infrastructure/tauri/docCacheService";
 import { enqueue } from "@/infrastructure/tauri/outboxService";
 import { pushRecentDoc } from "@/infrastructure/tauri/recentDocsService";
+import { updateRecentTitle } from "../utils/recentDocs";
 import type { BlockNoteChangeMeta } from "@/presentation/components/BlockNote/useBlockNoteEditor";
 import { flushDraftCanvases } from "./canvasFlushHelper";
 
@@ -128,6 +129,7 @@ export function useDocEditor(
   const [cachedDoc, setCachedDoc] = useState<DocDto | undefined>(undefined);
   const [cacheLoading, setCacheLoading] = useState(false);
   const [unsyncedLocalDoc, setUnsyncedLocalDoc] = useState<DocDto | undefined>(undefined);
+  const [livePatch, setLivePatch] = useState<Partial<DocEditableSnapshot> | null>(null);
 
   const [updateDoc] = useUpdateDocMutation();
 
@@ -218,10 +220,30 @@ export function useDocEditor(
     }
   }, []);
 
-  // Priority: unsynced local SQLite > fresh API > SQLite error fallback
-  const doc = !skip ? (unsyncedLocalDoc ?? backendData ?? cachedDoc ?? null) : null;
+  // Priority: unsynced local SQLite > fresh API > SQLite error fallback, overlaid with live edits
+  const rawDoc = !skip ? (unsyncedLocalDoc ?? backendData ?? cachedDoc ?? null) : null;
+  const doc = useMemo<DocDto | null>(() => {
+    if (!rawDoc) return null;
+    if (!livePatch) return rawDoc;
+    return {
+      ...rawDoc,
+      ...livePatch,
+    };
+  }, [rawDoc, livePatch]);
   const docRef = useRef(doc);
   docRef.current = doc;
+
+  const syncDocToRtkCache = useCallback(
+    (targetId: number, patch: Partial<DocDto>) => {
+      if (!Number.isFinite(targetId) || targetId < 0) return;
+      dispatch(
+        docsApi.util.updateQueryData("getDocById", targetId, (draft) => {
+          Object.assign(draft, patch);
+        })
+      );
+    },
+    [dispatch]
+  );
 
   const isCheckingRemote = Boolean(backendData && !error && backendData.remoteStatus === "pending");
   const isSavedOnline = Boolean(
@@ -285,6 +307,7 @@ export function useDocEditor(
 
     setUnsyncedLocalDoc(undefined);
     setCachedDoc(undefined);
+    setLivePatch(null);
     setCacheLoading(false);
     setIsSavingLocal(false);
     setIsSavingRemote(false);
@@ -378,6 +401,7 @@ export function useDocEditor(
           }
           if (!userEditedRef.current) {
             editorSnapshotRef.current = snapshotFromDoc(snap.doc);
+            setLivePatch(null);
             setEditorHashes(snap.localHash, snap.remoteHash);
             // If backendData just arrived with fresh content in solo mode and editor is mounted, sync blocks only if canonical content differs
             const ed = editorRef?.current;
@@ -424,6 +448,7 @@ export function useDocEditor(
           setHasRemoteIdentitySynced(Boolean(backendData.backendUuid || synced));
           if (!userEditedRef.current) {
             editorSnapshotRef.current = snapObj;
+            setLivePatch(null);
             setEditorHashes(lHash, rHash);
           }
         }
@@ -440,6 +465,7 @@ export function useDocEditor(
       }
       if (!userEditedRef.current) {
         editorSnapshotRef.current = snapObj;
+        setLivePatch(null);
         setEditorHashes(lHash, rHash);
       }
     }
@@ -454,10 +480,11 @@ export function useDocEditor(
   useEffect(() => {
     if (doc?.title) dispatch(setPageTitle(doc.title));
     if (!skip && id > 0 && doc) {
-      pushRecentDoc({ kind: "doc", id: String(id), title: doc.title });
+      updateRecentTitle(id, doc.title);
+      void pushRecentDoc({ kind: "doc", id: String(id), title: doc.title });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc?.id]);
+  }, [doc?.id, doc?.title]);
 
   // Publish per-doc save state to Redux (drives currentDocId + global/tab consumers)
   useEffect(() => {
@@ -515,8 +542,11 @@ export function useDocEditor(
       try {
         await saveDocLocally(targetId, snap, { preserveSyncedHash: true });
         if (activeDocIdRef.current !== targetId) return;
+        const nowIso = new Date().toISOString();
         setLocalSavedHashSynced(snapLocalHash);
-        setLastSavedLocalAt(new Date().toISOString());
+        setLastSavedLocalAt(nowIso);
+        syncDocToRtkCache(targetId, { ...snap, lastSync: nowIso });
+        dispatch(docsApi.util.invalidateTags(["Doc"]));
       } catch (err) {
         console.warn("[DocEditor] saveLocalNow failed:", err);
       } finally {
@@ -541,7 +571,7 @@ export function useDocEditor(
 
     localSaveInFlightRef.current = p;
     await p;
-  }, [id, skip, getLatestSnapshot, setLocalSavedHashSynced]);
+  }, [id, skip, getLatestSnapshot, setLocalSavedHashSynced, syncDocToRtkCache, dispatch]);
 
   // Single-flight remote + local save
   const saveRemoteNow = useCallback(
@@ -602,8 +632,11 @@ export function useDocEditor(
           if (isTauri() && snapLocalHash !== localSavedHashRef.current) {
             await saveDocLocally(targetId, snap, { preserveSyncedHash: true });
             if (activeDocIdRef.current !== targetId) return;
+            const nowIso = new Date().toISOString();
             setLocalSavedHashSynced(snapLocalHash);
-            setLastSavedLocalAt(new Date().toISOString());
+            setLastSavedLocalAt(nowIso);
+            syncDocToRtkCache(targetId, { ...snap, lastSync: nowIso });
+            dispatch(docsApi.util.invalidateTags(["Doc"]));
           }
 
           if (!needsRemote) {
@@ -622,6 +655,7 @@ export function useDocEditor(
                 backendId: targetId,
                 payload: requestBody,
               });
+              dispatch(docsApi.util.invalidateTags(["Doc"]));
               // Stay honestly in "saved-local" (no false "Saved" or remoteSyncedHash update)
               setLastError(null);
             } else {
@@ -715,6 +749,7 @@ export function useDocEditor(
       setLocalSavedHashSynced,
       setRemoteSyncedHashSynced,
       setHasRemoteIdentitySynced,
+      syncDocToRtkCache,
       flashJustSaved,
       updateDoc,
       dispatch,
@@ -733,6 +768,7 @@ export function useDocEditor(
 
       const next: DocEditableSnapshot = { ...base, ...patch };
       editorSnapshotRef.current = next;
+      setLivePatch((prev) => ({ ...(prev ?? {}), ...patch }));
 
       const prevEditorLocalHash = editorLocalHashRef.current;
       const nextLocalHash = computeDocLocalHashSync(next);
@@ -826,7 +862,7 @@ export function useDocEditor(
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const rawBlocks: any[] = editorInstance.document;
-        const { updatedBlocks, createdCount } = await flushDraftCanvases(rawBlocks);
+        const { updatedBlocks, createdCount, flushedMap } = await flushDraftCanvases(rawBlocks);
         const base =
           editorSnapshotRef.current ?? (docRef.current ? snapshotFromDoc(docRef.current) : null);
         if (base && Array.isArray(updatedBlocks)) {
@@ -836,14 +872,35 @@ export function useDocEditor(
             plainText: extractBlocksPlainText(updatedBlocks),
           };
           editorSnapshotRef.current = updated;
+          setLivePatch((prev) => ({
+            ...(prev ?? {}),
+            content: updated.content,
+            plainText: updated.plainText,
+          }));
           setEditorHashes(computeDocLocalHashSync(updated), computeDocRemoteHashSync(updated));
         }
         if (createdCount > 0) {
           suppressOnChangeRef.current = true;
           try {
-            editorInstance.replaceBlocks(editorInstance.document, updatedBlocks);
-          } catch {
-            // replaceBlocks may fail in collab mode; snapshot ref update is sufficient
+            let updatedIndividually = false;
+            const entries = Object.entries(flushedMap);
+            if (entries.length > 0 && typeof editorInstance.updateBlock === "function") {
+              try {
+                for (const [blockId, entry] of entries) {
+                  editorInstance.updateBlock(blockId, { props: entry.props });
+                }
+                updatedIndividually = true;
+              } catch {
+                updatedIndividually = false;
+              }
+            }
+            if (!updatedIndividually) {
+              try {
+                editorInstance.replaceBlocks(editorInstance.document, updatedBlocks);
+              } catch {
+                // replaceBlocks may fail in collab mode; snapshot ref update is sufficient
+              }
+            }
           } finally {
             queueMicrotask(() => {
               suppressOnChangeRef.current = false;
@@ -943,6 +1000,11 @@ export function useDocEditor(
   const handleTitleChange = useCallback(
     (newTitle: string) => {
       dispatch(setPageTitle(newTitle));
+      if (!skip && id > 0) {
+        updateRecentTitle(id, newTitle);
+        void pushRecentDoc({ kind: "doc", id: String(id), title: newTitle });
+        syncDocToRtkCache(id, { title: newTitle });
+      }
       applySnapshotPatch(
         { title: newTitle },
         {
@@ -951,24 +1013,31 @@ export function useDocEditor(
         }
       );
     },
-    [dispatch, applySnapshotPatch]
+    [dispatch, id, skip, syncDocToRtkCache, applySnapshotPatch]
   );
 
   const handleMetadataChange = useCallback(
     (meta: DocMetadata) => {
+      const serialized = serializeDocMetadata(meta);
+      if (!skip && id > 0) {
+        syncDocToRtkCache(id, { metadata: serialized });
+      }
       applySnapshotPatch(
-        { metadata: serializeDocMetadata(meta) },
+        { metadata: serialized },
         {
           localDebounceMs: LOCAL_META_DEBOUNCE_MS,
           remoteDebounceMs: REMOTE_META_DEBOUNCE_MS,
         }
       );
     },
-    [applySnapshotPatch]
+    [id, skip, syncDocToRtkCache, applySnapshotPatch]
   );
 
   const handleSeriesIdChange = useCallback(
     (seriesId: number | null) => {
+      if (!skip && id > 0) {
+        syncDocToRtkCache(id, { seriesId });
+      }
       applySnapshotPatch(
         { seriesId },
         {
@@ -977,7 +1046,7 @@ export function useDocEditor(
         }
       );
     },
-    [applySnapshotPatch]
+    [id, skip, syncDocToRtkCache, applySnapshotPatch]
   );
 
   const runWithSaveStatus = useCallback(

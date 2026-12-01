@@ -166,6 +166,7 @@ export const docsApi = baseApi.injectEndpoints({
           ? { data: result.data as ScrollResult<DocDto> }
           : { error: result.error as any };
       },
+      providesTags: ["Doc"],
     }),
 
     getDocById: builder.query<DocDto, number>({
@@ -282,7 +283,8 @@ export const docsApi = baseApi.injectEndpoints({
         }
 
         const fallbackNumericId = localDoc?.id ?? Date.now();
-        const goPayload = toGoDocPayload(body, fallbackNumericId);
+        const stableSlug = body.slug || `doc-${fallbackNumericId}`;
+        const goPayload = toGoDocPayload({ ...body, slug: stableSlug }, fallbackNumericId);
         try {
           const token = await getAccessToken();
           if (token && token !== "local-standalone-token") {
@@ -290,7 +292,7 @@ export const docsApi = baseApi.injectEndpoints({
             if (result.data) {
               if (isTauri() && localDoc) {
                 const linked = await linkRemoteDocToLocal(localDoc.id, result.data as Record<string, unknown>, { force: true });
-                const finalDoc: DocDto = { ...(linked ?? normalizeRemoteDoc(result.data)), remoteStatus: "online" };
+                const finalDoc: DocDto = { ...(linked ?? normalizeRemoteDoc(result.data)), slug: linked?.slug ?? stableSlug, remoteStatus: "online" };
                 api.dispatch(docsApi.util.upsertQueryData("getDocById", finalDoc.id, finalDoc));
                 return { data: finalDoc };
               }
@@ -319,10 +321,10 @@ export const docsApi = baseApi.injectEndpoints({
               op: "create",
               localId: `doc-${localDoc.id}`,
               backendId: localDoc.id,
-              payload: { ...body, slug: localDoc.slug ?? `doc-${localDoc.id}` },
+              payload: { ...body, slug: stableSlug },
             });
           }
-          const localOnlyDoc: DocDto = { ...localDoc, remoteStatus: "local-only" };
+          const localOnlyDoc: DocDto = { ...localDoc, slug: stableSlug, remoteStatus: "local-only" };
           api.dispatch(docsApi.util.upsertQueryData("getDocById", localDoc.id, localOnlyDoc));
           return { data: localOnlyDoc };
         }
@@ -355,7 +357,8 @@ export const docsApi = baseApi.injectEndpoints({
           content: body.content,
           status: body.status,
         });
-        const goPayload = toGoDocPayload(body, localDoc?.id);
+        const resolvedSlug = localDoc?.slug || body.slug || `doc-${id}`;
+        const goPayload = toGoDocPayload({ ...body, slug: resolvedSlug }, localDoc?.id ?? id);
         let remoteSyncError: string | null = null;
         let remoteSyncNetworkError = false;
 
@@ -373,9 +376,9 @@ export const docsApi = baseApi.injectEndpoints({
               if (result.data) {
                 const linked = isTauri()
                   ? await linkRemoteDocToLocal(id, result.data as Record<string, unknown>, {
-                      force: true,
-                      confirmedRemoteHash: sentRemoteHash,
-                    })
+                    force: true,
+                    confirmedRemoteHash: sentRemoteHash,
+                  })
                   : null;
                 const finalDoc: DocDto = {
                   ...(linked ?? normalizeRemoteDoc(result.data)),
@@ -397,7 +400,7 @@ export const docsApi = baseApi.injectEndpoints({
             }
 
             if (shouldCreateRemote) {
-              // No backendUuid yet, or remote PUT returned 404/500 (missing in active DB) -> register via POST
+              // No backendUuid yet, or remote PUT returned 404/500 (missing in active DB) -> register via POST (idempotent by slug)
               const createRes = await fetchWithBaseQuery({
                 url: "/docs",
                 method: "POST",
@@ -406,9 +409,9 @@ export const docsApi = baseApi.injectEndpoints({
               if (createRes.data) {
                 const linked = isTauri()
                   ? await linkRemoteDocToLocal(id, createRes.data as Record<string, unknown>, {
-                      force: true,
-                      confirmedRemoteHash: sentRemoteHash,
-                    })
+                    force: true,
+                    confirmedRemoteHash: sentRemoteHash,
+                  })
                   : null;
                 const finalDoc: DocDto = {
                   ...(linked ?? normalizeRemoteDoc(createRes.data)),
@@ -439,7 +442,7 @@ export const docsApi = baseApi.injectEndpoints({
               op: "update",
               localId: `doc-${id}`,
               backendId: id,
-              payload: body,
+              payload: { ...body, slug: resolvedSlug },
             });
           }
           const offlineDoc: DocDto = {
@@ -452,12 +455,19 @@ export const docsApi = baseApi.injectEndpoints({
           return { data: offlineDoc };
         }
 
-        const result = await fetchWithBaseQuery({ url: `/docs/${id}`, method: "PUT", body: goPayload });
-        return result.data
-          ? { data: normalizeRemoteDoc(result.data) }
-          : { error: result.error as any };
+        const remoteLookupId = body.backendUuid || resolvedSlug;
+        let result = await fetchWithBaseQuery({ url: `/docs/${remoteLookupId}`, method: "PUT", body: goPayload });
+        if (result.error && (result.error as { status?: number }).status === 404) {
+          result = await fetchWithBaseQuery({ url: "/docs", method: "POST", body: goPayload });
+        }
+        if (result.data) {
+          const normalized = normalizeRemoteDoc(result.data);
+          api.dispatch(docsApi.util.upsertQueryData("getDocById", id, normalized));
+          return { data: normalized };
+        }
+        return { error: result.error as any };
       },
-      invalidatesTags: ["Doc"],
+      invalidatesTags: (_res, _err, { id }) => [{ type: "Doc" as const, id }, "Doc"],
     }),
 
     deleteDoc: builder.mutation<void, DeleteDocArg>({

@@ -5,15 +5,16 @@ import { DRAFT_PREFIX } from "@/presentation/components/BlockNote/blocks/excalid
 interface FlushResult {
   updatedBlocks: unknown[];
   createdCount: number;
+  flushedMap: Record<string, { canvasId: string; props: Record<string, unknown> }>;
 }
 
 function isDraftCanvasId(canvasId: unknown): boolean {
   return typeof canvasId === "string" && canvasId.startsWith(DRAFT_PREFIX);
 }
 
-// Returns [updatedBlock, numberOfCanvasesCreated]
+// Returns [updatedBlock, numberOfCanvasesCreated, flushedMapEntries]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function walkBlock(block: any): Promise<[any, number]> {
+async function walkBlock(block: any, flushedMap: Record<string, { canvasId: string; props: Record<string, unknown> }>): Promise<[any, number]> {
   if (block.type === "excalidraw" && isDraftCanvasId(block.props?.canvasId)) {
     const result = await store.dispatch(
       canvasApi.endpoints.createCanvas.initiate({
@@ -25,8 +26,13 @@ async function walkBlock(block: any): Promise<[any, number]> {
       })
     );
     if ("data" in result && result.data) {
+      const realCanvasId = String(result.data.id);
+      const nextProps = { ...block.props, canvasId: realCanvasId };
+      if (block.id) {
+        flushedMap[String(block.id)] = { canvasId: realCanvasId, props: nextProps };
+      }
       return [
-        { ...block, props: { ...block.props, canvasId: String(result.data.id) } },
+        { ...block, props: nextProps },
         1,
       ];
     }
@@ -34,7 +40,7 @@ async function walkBlock(block: any): Promise<[any, number]> {
   }
 
   if (Array.isArray(block.children) && block.children.length > 0) {
-    const results = await Promise.all(block.children.map(walkBlock));
+    const results = await Promise.all(block.children.map((child: unknown) => walkBlock(child, flushedMap)));
     const created = results.reduce((sum, [, n]) => sum + n, 0);
     if (created > 0) {
       return [{ ...block, children: results.map(([b]) => b) }, created];
@@ -57,12 +63,13 @@ export async function flushDraftCanvases(blocks: any[]): Promise<FlushResult> {
     (Array.isArray(b.children) && b.children.some(hasDraft));
 
   if (!blocks.some(hasDraft)) {
-    return { updatedBlocks: blocks, createdCount: 0 };
+    return { updatedBlocks: blocks, createdCount: 0, flushedMap: {} };
   }
 
-  const results = await Promise.all(blocks.map(walkBlock));
+  const flushedMap: Record<string, { canvasId: string; props: Record<string, unknown> }> = {};
+  const results = await Promise.all(blocks.map((b) => walkBlock(b, flushedMap)));
   const createdCount = results.reduce((sum, [, n]) => sum + n, 0);
   const updatedBlocks = results.map(([b]) => b);
 
-  return { updatedBlocks, createdCount };
+  return { updatedBlocks, createdCount, flushedMap };
 }

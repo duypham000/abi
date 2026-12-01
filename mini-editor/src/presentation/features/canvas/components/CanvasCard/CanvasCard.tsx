@@ -95,7 +95,7 @@ export default function CanvasCard({
       className={`canvas-card${selected ? " is-selected" : ""}`}
       onClick={() =>
         layout
-          ? openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: canvas.id }, { title: canvas.title || "Canvas" })
+          ? openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: canvas.id }, { title: canvas.title || "Untitled Canvas", singleton: true })
           : navigate(`/canvas/${canvas.id}`)
       }
     >

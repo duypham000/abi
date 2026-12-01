@@ -47,8 +47,16 @@ export function ExcalidrawEditorModal({
   onClose,
   onSaved,
 }: ExcalidrawEditorModalProps) {
-  const isDraft = canvasId.startsWith(DRAFT_PREFIX);
-  const realId = isDraft ? undefined : Number(canvasId);
+  const [resolvedCanvasId, setResolvedCanvasId] = useState(canvasId);
+  const resolvedIdRef = useRef(canvasId);
+  const savingRef = useRef(false);
+  useEffect(() => {
+    setResolvedCanvasId(canvasId);
+    resolvedIdRef.current = canvasId;
+  }, [canvasId]);
+
+  const isDraft = resolvedCanvasId.startsWith(DRAFT_PREFIX);
+  const realId = isDraft ? undefined : Number(resolvedCanvasId);
 
   const { data: canvasData, isLoading: isLoadingCanvas } = useGetCanvasByIdQuery(realId!, {
     skip: !realId,
@@ -69,8 +77,9 @@ export function ExcalidrawEditorModal({
 
   const handleSave = useCallback(async () => {
     const api = apiRef.current;
-    if (!api) return;
+    if (!api || savingRef.current) return;
 
+    savingRef.current = true;
     setIsSaving(true);
     try {
       const elements = api.getSceneElements();
@@ -87,8 +96,10 @@ export function ExcalidrawEditorModal({
       });
 
       let savedId: string;
+      const currentResolved = resolvedIdRef.current;
+      const currentlyDraft = currentResolved.startsWith(DRAFT_PREFIX);
 
-      if (isDraft) {
+      if (currentlyDraft) {
         const result = await createCanvas({
           title,
           scene: JSON.stringify(scene),
@@ -97,9 +108,12 @@ export function ExcalidrawEditorModal({
           status: 1,
         }).unwrap();
         savedId = String(result.id);
+        resolvedIdRef.current = savedId;
+        setResolvedCanvasId(savedId);
       } else {
+        const currentRealId = Number(currentResolved);
         await updateCanvas({
-          id: realId!,
+          id: currentRealId,
           body: {
             title,
             scene: JSON.stringify(scene),
@@ -108,7 +122,7 @@ export function ExcalidrawEditorModal({
             status: canvasData?.status ?? 1,
           },
         }).unwrap();
-        savedId = String(realId!);
+        savedId = String(currentRealId);
       }
 
       onSaved(savedId, thumbnail ?? "");
@@ -116,9 +130,10 @@ export function ExcalidrawEditorModal({
     } catch (e) {
       console.error("[ExcalidrawModal] save failed", e);
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
-  }, [canvasData, createCanvas, updateCanvas, isDraft, realId, title, onSaved, onClose]);
+  }, [canvasData, createCanvas, updateCanvas, title, onSaved, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;

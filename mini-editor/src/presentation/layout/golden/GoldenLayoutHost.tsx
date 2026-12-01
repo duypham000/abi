@@ -11,6 +11,7 @@ import type { GoldenLayout } from "golden-layout";
 import type { OpenPanelOptions } from "./GoldenLayoutContext";
 import type { ComponentMap } from "./useGoldenLayoutSetup";
 import { PANEL_TITLES, PANEL_TYPES, type PanelState, type PanelType } from "./panelRegistry";
+import { ensureTabIconAndTooltip } from "./useGLExtensions";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 
 // ── Lazy-loaded panel pages ───────────────────────────────────────────────
@@ -133,6 +134,45 @@ export function useOpenPanel(layout: GoldenLayout | null) {
           layout.focusComponent(created);
         } catch {
           // ignore focus error
+        }
+      }
+    },
+    [layout]
+  );
+}
+
+export function useUpdatePanelTitle(layout: GoldenLayout | null) {
+  return useCallback(
+    (type: PanelType, stateMatch: PanelState, newTitle: string) => {
+      if (!layout || !layout.rootItem) return;
+      const targetId = stateMatch.id;
+      let changed = false;
+      walkComponents(layout.rootItem, (comp) => {
+        const sameType = (comp.componentType as string) === type;
+        if (!sameType) return;
+        const cs = comp.toConfig().componentState as Record<string, unknown> | undefined;
+        const sameId =
+          targetId == null ||
+          cs?.id === targetId ||
+          (cs?.id != null && String(cs.id) === String(targetId));
+        if (!sameId) return;
+
+        const resolvedTitle = newTitle || PANEL_TITLES[type] || "Untitled";
+        if (comp.title !== resolvedTitle) {
+          comp.setTitle(resolvedTitle);
+          changed = true;
+        }
+        const tab = (comp.container as unknown as { tab?: { element: HTMLElement; titleElement: HTMLElement } })?.tab;
+        if (tab?.titleElement && tab?.element) {
+          ensureTabIconAndTooltip(tab, type, resolvedTitle);
+        }
+      });
+
+      if (changed) {
+        try {
+          localStorage.setItem("tomo-gl-layout", JSON.stringify(layout.saveLayout()));
+        } catch {
+          /* ignore storage errors */
         }
       }
     },

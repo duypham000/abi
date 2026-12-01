@@ -11,7 +11,7 @@ import {
   CloudUploadOutlined,
   CloudDownloadOutlined,
 } from "@ant-design/icons";
-import { Button, Modal, Tooltip, message, Empty } from "antd";
+import { Button, Input, Modal, Tooltip, message, Empty } from "antd";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import { nanoid } from "nanoid";
@@ -65,7 +65,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   const rawId = canvasIdProp ?? (params.id ? Number(params.id) : 0);
   const canvasId = isNaN(rawId) ? 0 : rawId;
   const navigate = useNavigate();
-  const { openPanel } = useGoldenLayout();
+  const { openPanel, updatePanelTitle } = useGoldenLayout();
   const { theme } = useSelector((state: RootState) => state.app);
 
   const {
@@ -75,10 +75,36 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     saveStatus,
     initialScene,
     handleSceneChange,
+    handleTitleChange: baseHandleTitleChange,
     triggerSave,
     getLatestScene,
     createNewCanvas,
   } = useCanvasEditor(canvasId);
+  const [localTitle, setLocalTitle] = useState(canvas?.title || "Untitled Canvas");
+  const isTitleFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isTitleFocusedRef.current && canvas?.title !== undefined) {
+      setLocalTitle(canvas.title || "Untitled Canvas");
+    }
+  }, [canvas?.id, canvas?.title]);
+
+  useEffect(() => {
+    if (panelMode && canvasId > 0 && canvas?.title !== undefined) {
+      updatePanelTitle(PANEL_TYPES.CANVAS_EDITOR, { id: canvasId }, canvas.title || "Untitled Canvas");
+    }
+  }, [panelMode, canvasId, canvas?.title, updatePanelTitle]);
+
+  const handleTitleChange = useCallback(
+    (nextTitle: string) => {
+      setLocalTitle(nextTitle);
+      baseHandleTitleChange(nextTitle);
+      if (panelMode && canvasId > 0) {
+        updatePanelTitle(PANEL_TYPES.CANVAS_EDITOR, { id: canvasId }, nextTitle || "Untitled Canvas");
+      }
+    },
+    [baseHandleTitleChange, panelMode, canvasId, updatePanelTitle]
+  );
   const isTouch = useTouchDevice();
   const [canvasMode, setCanvasMode] = useState<"navigate" | "edit">(isTouch ? "navigate" : "edit");
 
@@ -962,7 +988,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
             try {
               const newCanvas = await createNewCanvas();
               if (panelMode) {
-                openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: newCanvas.id }, { title: newCanvas.title || "Canvas" });
+                openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: newCanvas.id }, { title: newCanvas.title || "Untitled Canvas", singleton: true });
               } else {
                 navigate(`/canvas/${newCanvas.id}`);
               }
@@ -1008,7 +1034,24 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   const canvasContent = (
     <main className="dashboard-main canvas-editor-main">
           <div className="canvas-editor-header">
-            <h2 className="canvas-editor-title">{canvas?.title || "Untitled Canvas"}</h2>
+            <Input
+              variant="borderless"
+              value={localTitle}
+              onChange={(e) => handleTitleChange(e.target.value)}
+              onFocus={() => { isTitleFocusedRef.current = true; }}
+              onBlur={() => {
+                isTitleFocusedRef.current = false;
+                if (!localTitle.trim()) {
+                  handleTitleChange("Untitled Canvas");
+                }
+                void triggerSave(getCurrentScene());
+              }}
+              onPressEnter={(e) => {
+                (e.target as HTMLInputElement).blur();
+              }}
+              className="canvas-editor-title-input"
+              placeholder="Untitled Canvas"
+            />
             <div className="canvas-editor-header-right">
               {collaboration?.isConnected && (
                 <span style={{ fontSize: 12, color: "#52c41a", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 8 }}>

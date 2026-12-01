@@ -1,11 +1,16 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { SearchIcon, FilePlusIcon, ClockIcon, FileTextIcon } from "lucide-react";
 import { useGoldenLayout } from "../golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "../golden/panelRegistry";
 import { useDocs } from "@/presentation/features/docs/hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation } from "@/infrastructure/api/docsApi";
 import type { DocDto } from "@/core/interfaces/docs";
-import { getRecent, addRecent, type RecentEntry } from "@/presentation/features/docs/utils/recentDocs";
+import {
+  getRecent,
+  addRecent,
+  RECENT_DOCS_CHANGED_EVENT,
+  type RecentEntry,
+} from "@/presentation/features/docs/utils/recentDocs";
 import { useGitTrackedEntities } from "@/presentation/hooks/useGitTrackedEntities";
 import { EntityGitBadge } from "@/presentation/components/EntityGitBadge";
 import "./DocsPanel.scss";
@@ -16,6 +21,12 @@ export function DocsPanel() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [recent, setRecent] = useState<RecentEntry[]>(getRecent);
   const { isDocOnGit, getDocGitStatus } = useGitTrackedEntities();
+
+  useEffect(() => {
+    const syncRecent = () => setRecent(getRecent());
+    window.addEventListener(RECENT_DOCS_CHANGED_EVENT, syncRecent);
+    return () => window.removeEventListener(RECENT_DOCS_CHANGED_EVENT, syncRecent);
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query), 300);
@@ -32,10 +43,27 @@ export function DocsPanel() {
   const displayDocs: DocDto[] = debouncedQuery ? (searchResults ?? []) : docs;
   const isLoadingDisplay = debouncedQuery ? isSearching : isLoading;
 
+  const docTitleById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const d of docs) {
+      map.set(d.id, d.title);
+    }
+    return map;
+  }, [docs]);
+
+  const resolvedRecent = useMemo(
+    () =>
+      recent.map((r) => ({
+        ...r,
+        title: docTitleById.get(r.id) ?? r.title,
+      })),
+    [recent, docTitleById]
+  );
+
   const handleOpen = useCallback((doc: { id: number; title: string }) => {
     addRecent({ id: doc.id, title: doc.title });
     setRecent(getRecent());
-    openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title, singleton: true });
+    openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
   }, [openPanel]);
 
   const handleNewDoc = async () => {
@@ -53,7 +81,7 @@ export function DocsPanel() {
       }
       addRecent({ id: doc.id, title: doc.title || "Untitled" });
       setRecent(getRecent());
-      openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled" });
+      openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
     } catch (err) {
       console.error("[DocsPanel New Doc] failed:", err);
     }
@@ -83,13 +111,13 @@ export function DocsPanel() {
 
       <div className="docs-panel__body">
         {/* Recent section — only shown when not searching */}
-        {!debouncedQuery && recent.length > 0 && (
+        {!debouncedQuery && resolvedRecent.length > 0 && (
           <div className="docs-panel__section">
             <div className="docs-panel__section-label">
               <ClockIcon size={11} />
               Recent
             </div>
-            {recent.map((r) => (
+            {resolvedRecent.map((r) => (
               <button
                 key={r.id}
                 className="docs-panel__row docs-panel__row--recent"

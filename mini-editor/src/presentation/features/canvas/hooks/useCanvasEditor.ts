@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
-import { useGetCanvasByIdQuery, useCreateCanvasMutation, useUpdateCanvasMutation } from "@/infrastructure/api/canvasApi";
+import { canvasApi, useGetCanvasByIdQuery, useCreateCanvasMutation, useUpdateCanvasMutation } from "@/infrastructure/api/canvasApi";
 import { setPageTitle } from "@/presentation/store/appSlice";
 import type { AppDispatch } from "@/presentation/store";
-import { parseCanvasMetadata, serializeCanvasMetadata, type CanvasScene } from "@/core/interfaces/canvas";
+import {
+  parseCanvasMetadata,
+  serializeCanvasMetadata,
+  type CanvasDto,
+  type CanvasMetadata,
+  type CanvasScene,
+} from "@/core/interfaces/canvas";
 import { generateLowResCanvasThumbnail, setCachedCanvasThumbnail } from "../utils/canvasThumbnail";
 
 export type SaveStatus = "idle" | "saving" | "success" | "error";
 
 const SUCCESS_RESET_DELAY = 500;
 const SCENE_DEBOUNCE_MS = 1500;
+const TITLE_DEBOUNCE_MS = 600;
 
 export const EMPTY_SCENE: CanvasScene = {
   elements: [],
@@ -47,14 +54,31 @@ export function useCanvasEditor(id: number, autoSave = true) {
   const [createCanvas] = useCreateCanvasMutation();
 
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [liveTitle, setLiveTitle] = useState<string | null>(null);
+  const [liveMetadata, setLiveMetadata] = useState<string | null>(null);
 
-  const canvas = data ?? null;
-  const notFound = !isValidId || (!isLoading && isError && !canvas);
+  const rawCanvas = data ?? null;
+  const canvas = useMemo<CanvasDto | null>(() => {
+    if (!rawCanvas) return null;
+    if (liveTitle === null && liveMetadata === null) return rawCanvas;
+    return {
+      ...rawCanvas,
+      ...(liveTitle !== null ? { title: liveTitle } : {}),
+      ...(liveMetadata !== null ? { metadata: liveMetadata } : {}),
+    };
+  }, [rawCanvas, liveTitle, liveMetadata]);
+
+  const notFound = !isValidId || (!isLoading && isError && !rawCanvas);
   const lastSavedRef = useRef<string>("");
+  const lastSavedTitleRef = useRef<string>("Untitled Canvas");
+  const lastSavedMetaRef = useRef<string | null>(null);
   const latestSceneRef = useRef<CanvasScene>(EMPTY_SCENE);
+  const latestTitleRef = useRef<string>("Untitled Canvas");
+  const latestMetaRef = useRef<string | null>(null);
   const autoSaveRef = useRef(autoSave);
   autoSaveRef.current = autoSave;
   const sceneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Stabilize initialScene per canvasId so auto-save RTK refetches do not recreate
@@ -66,17 +90,36 @@ export function useCanvasEditor(id: number, autoSave = true) {
     initializedForIdRef.current = null;
     initialSceneRef.current = null;
   } else if (initializedForIdRef.current !== id) {
-    if (canvas && Number(canvas.id) === id) {
-      const parsed = parseScene(canvas.scene);
+    if (rawCanvas && Number(rawCanvas.id) === id) {
+      const parsed = parseScene(rawCanvas.scene);
+      const initialTitle = rawCanvas.title || "Untitled Canvas";
+      const initialMeta = rawCanvas.metadata ?? null;
       initializedForIdRef.current = id;
       initialSceneRef.current = parsed;
       latestSceneRef.current = parsed;
-      lastSavedRef.current = canvas.scene ?? "";
+      lastSavedRef.current = rawCanvas.scene ?? "";
+      latestTitleRef.current = initialTitle;
+      lastSavedTitleRef.current = initialTitle;
+      latestMetaRef.current = initialMeta;
+      lastSavedMetaRef.current = initialMeta;
     } else {
       initializedForIdRef.current = null;
       initialSceneRef.current = null;
     }
   }
+
+  useEffect(() => {
+    setLiveTitle(null);
+    setLiveMetadata(null);
+    if (sceneTimerRef.current) {
+      clearTimeout(sceneTimerRef.current);
+      sceneTimerRef.current = null;
+    }
+    if (titleTimerRef.current) {
+      clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = null;
+    }
+  }, [id]);
 
   const initialScene = initialSceneRef.current;
 
@@ -87,9 +130,16 @@ export function useCanvasEditor(id: number, autoSave = true) {
 
   const performSave = useCallback(
     async (sceneToSave: CanvasScene, explicit = false) => {
-      if (!canvas) return;
+      if (!rawCanvas) return;
       const serialized = JSON.stringify(sceneToSave);
-      if (serialized === lastSavedRef.current) {
+      const targetTitle = (latestTitleRef.current ?? rawCanvas.title ?? "").trim() || "Untitled Canvas";
+      const targetMeta = latestMetaRef.current ?? rawCanvas.metadata ?? null;
+
+      const sceneChanged = serialized !== lastSavedRef.current;
+      const titleChanged = targetTitle !== lastSavedTitleRef.current;
+      const metaChanged = targetMeta !== lastSavedMetaRef.current;
+
+      if (!sceneChanged && !titleChanged && !metaChanged) {
         if (explicit) {
           setSaveStatus("success");
           if (successTimerRef.current) clearTimeout(successTimerRef.current);
@@ -104,20 +154,26 @@ export function useCanvasEditor(id: number, autoSave = true) {
         successTimerRef.current = null;
       }
 
-      const existingMeta = parseCanvasMetadata(canvas?.metadata ?? null);
-      const thumb = await generateLowResCanvasThumbnail(sceneToSave);
-      if (thumb) setCachedCanvasThumbnail(id, thumb);
+      const existingMeta = parseCanvasMetadata(targetMeta);
+      let nextThumb = existingMeta.thumbnail;
+      if (sceneChanged || !nextThumb) {
+        const thumb = await generateLowResCanvasThumbnail(sceneToSave);
+        if (thumb) {
+          setCachedCanvasThumbnail(id, thumb);
+          nextThumb = thumb;
+        }
+      }
       const nextMetadata = serializeCanvasMetadata({
         ...existingMeta,
-        thumbnail: thumb ?? existingMeta.thumbnail,
+        thumbnail: nextThumb,
       });
 
       const payload = {
-        title: canvas?.title ?? "Untitled Canvas",
+        title: targetTitle,
         scene: serialized,
         metadata: nextMetadata,
         lastSync: new Date().toISOString(),
-        status: (canvas?.status ?? 1) as 0 | 1,
+        status: (rawCanvas.status ?? 1) as 0 | 1,
       };
 
       const result = await updateCanvas({ id, body: payload });
@@ -126,11 +182,14 @@ export function useCanvasEditor(id: number, autoSave = true) {
         setSaveStatus("error");
       } else {
         lastSavedRef.current = serialized;
+        lastSavedTitleRef.current = targetTitle;
+        lastSavedMetaRef.current = nextMetadata;
+        latestMetaRef.current = nextMetadata;
         setSaveStatus("success");
         successTimerRef.current = setTimeout(() => setSaveStatus("idle"), SUCCESS_RESET_DELAY);
       }
     },
-    [canvas, id, updateCanvas]
+    [rawCanvas, id, updateCanvas]
   );
 
   const createNewCanvas = useCallback(
@@ -162,11 +221,59 @@ export function useCanvasEditor(id: number, autoSave = true) {
     [performSave]
   );
 
+  const handleTitleChange = useCallback(
+    (newTitle: string) => {
+      latestTitleRef.current = newTitle;
+      setLiveTitle(newTitle);
+      dispatch(setPageTitle(newTitle || "Untitled Canvas"));
+      if (isValidId) {
+        dispatch(
+          canvasApi.util.updateQueryData("getCanvasById", id, (draft) => {
+            draft.title = newTitle;
+          })
+        );
+      }
+      if (!autoSaveRef.current) return;
+      if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = setTimeout(() => {
+        titleTimerRef.current = null;
+        void performSave(latestSceneRef.current);
+      }, TITLE_DEBOUNCE_MS);
+    },
+    [dispatch, id, isValidId, performSave]
+  );
+
+  const handleMetadataChange = useCallback(
+    (nextMeta: CanvasMetadata) => {
+      const serialized = serializeCanvasMetadata(nextMeta);
+      latestMetaRef.current = serialized;
+      setLiveMetadata(serialized);
+      if (isValidId) {
+        dispatch(
+          canvasApi.util.updateQueryData("getCanvasById", id, (draft) => {
+            draft.metadata = serialized;
+          })
+        );
+      }
+      if (!autoSaveRef.current) return;
+      if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = setTimeout(() => {
+        titleTimerRef.current = null;
+        void performSave(latestSceneRef.current);
+      }, TITLE_DEBOUNCE_MS);
+    },
+    [dispatch, id, isValidId, performSave]
+  );
+
   const triggerSave = useCallback(
     async (customScene?: CanvasScene) => {
       if (sceneTimerRef.current) {
         clearTimeout(sceneTimerRef.current);
         sceneTimerRef.current = null;
+      }
+      if (titleTimerRef.current) {
+        clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
       }
       const sceneToSave = customScene ?? latestSceneRef.current;
       await performSave(sceneToSave, true);
@@ -181,6 +288,7 @@ export function useCanvasEditor(id: number, autoSave = true) {
   useEffect(() => {
     return () => {
       if (sceneTimerRef.current) clearTimeout(sceneTimerRef.current);
+      if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
       if (successTimerRef.current) clearTimeout(successTimerRef.current);
     };
   }, []);
@@ -192,6 +300,8 @@ export function useCanvasEditor(id: number, autoSave = true) {
     saveStatus,
     initialScene,
     handleSceneChange,
+    handleTitleChange,
+    handleMetadataChange,
     triggerSave,
     getLatestScene,
     createNewCanvas,

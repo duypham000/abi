@@ -47,7 +47,7 @@ export default function DocCard({
     <div
       className={`doc-card${selected ? " is-selected" : ""}`}
       onClick={() => layout
-        ? openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Document" })
+        ? openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true })
         : navigate(`/docs/${doc.id}`)
       }
     >

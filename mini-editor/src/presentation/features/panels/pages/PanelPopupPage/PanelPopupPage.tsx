@@ -43,6 +43,7 @@ function useBridgeContext() {
     openPanel: (type: PanelType, state: PanelState = {}, options?: { title?: string }) => {
       openInMainWindow(type, state, options?.title);
     },
+    updatePanelTitle: noop,
     loadPreset: noop,
     resetLayout: noop,
     reorderActiveTab: noop,
