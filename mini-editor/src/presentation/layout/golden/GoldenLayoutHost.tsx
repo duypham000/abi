@@ -18,6 +18,7 @@ import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 const DashboardPage = lazy(() => import("@/presentation/features/dashboard/pages/DashboardPage"));
 const DocsPage = lazy(() => import("@/presentation/features/docs/pages/DocsPage"));
 const DocEditorPage = lazy(() => import("@/presentation/features/docs/pages/DocEditorPage"));
+const DocSyncMergePage = lazy(() => import("@/presentation/features/docs/pages/DocSyncMergePage/DocSyncMergePage"));
 const CanvasListPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasListPage"));
 const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasEditorPage"));
 const SettingsPage = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
@@ -43,6 +44,7 @@ export const componentMap: ComponentMap = {
   [PANEL_TYPES.DASHBOARD]: () => <PanelSuspense><DashboardPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.DOCS_LIST]: () => <PanelSuspense><DocsPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.DOC_EDITOR]: (state) => <PanelSuspense><DocEditorPage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
+  [PANEL_TYPES.DOC_SYNC_MERGE]: (state) => <PanelSuspense><DocSyncMergePage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
   [PANEL_TYPES.CANVAS_LIST]: () => <PanelSuspense><CanvasListPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.CANVAS_EDITOR]: (state) => <PanelSuspense><CanvasEditorPage panelMode canvasIdProp={state.id as number | undefined} /></PanelSuspense>,
   [PANEL_TYPES.SETTINGS]: (state) => <PanelSuspense><SettingsPage panelMode initialSection={state.section as string | undefined} /></PanelSuspense>,
@@ -99,6 +101,7 @@ export function useOpenPanel(layout: GoldenLayout | null) {
           const cs = comp.toConfig().componentState as Record<string, unknown> | undefined;
           const requiresId =
             type === PANEL_TYPES.DOC_EDITOR ||
+            type === PANEL_TYPES.DOC_SYNC_MERGE ||
             type === PANEL_TYPES.CANVAS_EDITOR ||
             type === PANEL_TYPES.SERIES_DETAIL ||
             type === PANEL_TYPES.AGENT_PLAN;

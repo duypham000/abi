@@ -20,6 +20,7 @@ import type { CanvasDto, CanvasRequest } from "@/core/interfaces/canvas";
 import type { PageResult } from "@/infrastructure/api/baseApi";
 import { getDb, isTauri, now } from "./sqliteDb";
 import { computeCanvasHash } from "@/core/utils/contentHash";
+import { recordTombstones, hasTombstone } from "./tombstoneService";
 
 export interface LocalCanvas {
   local_id: string;
@@ -196,11 +197,32 @@ export async function deleteCanvasFromSqlite(id: number | string): Promise<void>
   const db = await canvasDb();
   if (!db) return;
   const numId = typeof id === "number" ? id : Number(id);
-  const strId = String(id);
-  await db.execute(
-    "UPDATE canvas SET deleted = 1, updated_at = ? WHERE backend_id = ? OR local_id = ? OR local_id = ?",
-    [now(), numId || -1, strId, `canvas-${strId}`]
+  const strId = String(id).trim();
+  const withPrefix = strId.startsWith("canvas-") ? strId : `canvas-${strId}`;
+  const effectiveNumId = Number.isFinite(numId) && numId > 0 ? numId : -1;
+
+  const rows: LocalCanvas[] = await db.select(
+    `SELECT local_id, backend_id, backend_uuid, slug FROM canvas
+     WHERE backend_id = ? OR backend_uuid = ? OR local_id = ? OR local_id = ? OR slug = ? OR slug = ?`,
+    [effectiveNumId, strId, strId, withPrefix, strId, withPrefix]
   );
+
+  const tombstoneKeys: Array<string | number | null | undefined> = [
+    id,
+    effectiveNumId > 0 ? effectiveNumId : null,
+    effectiveNumId > 0 ? `canvas-${effectiveNumId}` : null,
+    strId,
+    withPrefix,
+  ];
+  for (const row of rows) {
+    tombstoneKeys.push(row.local_id, row.backend_id, row.backend_uuid, row.slug);
+  }
+
+  await db.execute(
+    "UPDATE canvas SET deleted = 1, updated_at = ? WHERE backend_id = ? OR backend_uuid = ? OR local_id = ? OR local_id = ? OR slug = ? OR slug = ?",
+    [now(), effectiveNumId, strId, strId, withPrefix, strId, withPrefix]
+  );
+  await recordTombstones("canvas", tombstoneKeys);
 }
 
 /**
@@ -208,8 +230,9 @@ export async function deleteCanvasFromSqlite(id: number | string): Promise<void>
  */
 export async function upsertCanvasFromServerInSqlite(
   id: number,
-  req: CanvasRequest
-): Promise<CanvasDto> {
+  req: CanvasRequest,
+  opts?: { ignoreTombstone?: boolean }
+): Promise<CanvasDto | null> {
   const db = await canvasDb();
   const ts = now();
   const strId = String(id);
@@ -221,6 +244,18 @@ export async function upsertCanvasFromServerInSqlite(
   const lastSynced = req.lastSync ?? ts;
   const backendUuid = req.backendUuid ?? null;
   const slug = req.slug ?? null;
+
+  if (!opts?.ignoreTombstone) {
+    const isDeletedLocally = await hasTombstone("canvas", [
+      id,
+      localId,
+      backendUuid,
+      slug,
+    ]);
+    if (isDeletedLocally) {
+      return null;
+    }
+  }
   const hash = await computeCanvasHash({ title, scene, metadata });
 
   if (db) {

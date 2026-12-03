@@ -201,6 +201,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     getLatestSnapshot,
     applyExternalSyncedDoc,
     setCollabActive,
+    hasServerDiff,
+    dismissSyncConflict,
   } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
 
   const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
@@ -300,8 +302,10 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     needsGitSync
   );
 
-  // Chỉ kích hoạt Yjs khi doc đã xác nhận có trên server (isSavedOnline) hoặc đã sync từ Git (gitSyncStatus === "synced")
-  const isOnlineDoc = Boolean(docId > 0 && (isSavedOnline || gitSyncStatus === "synced"));
+  // Kích hoạt Yjs ngầm ngay khi doc có danh tính server (backendUuid), không đợi syncSingle() hoàn tất
+  const isOnlineDoc = Boolean(
+    docId > 0 && (doc?.backendUuid || isSavedOnline || gitSyncStatus === "synced")
+  );
 
   // Stabilize room target ID and editor mode per docId to prevent mid-edit solo <-> collab remounting
   const collabTargetRef = useRef<{ docId: number; targetId: number | string } | null>(null);
@@ -318,7 +322,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     ? (collabTargetRef.current?.targetId ?? syncedBackendId ?? doc?.backendUuid ?? docId)
     : -1;
 
-  const { collaboration: rawCollaboration, isResolved: yjsResolved } = useYjsCollaboration(
+  const { collaboration: rawCollaboration } = useYjsCollaboration(
     stableCollabTargetId,
     authUser,
     isOnlineDoc
@@ -331,9 +335,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   }
   const readyToMountEditor =
     !isLoading &&
-    !(isFetching && !initialFetchDoneRef.current.done) &&
-    !isCheckingRemote &&
-    (!isOnlineDoc || yjsResolved);
+    !(isFetching && !initialFetchDoneRef.current.done);
 
   if (readyToMountEditor && !mountedModeRef.current) {
     mountedModeRef.current = {
@@ -349,7 +351,20 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   }, [effectiveCollab, setCollabActive]);
 
   const collaboration = effectiveCollab;
-  const pageLoading = effectivelyLoading || isCheckingRemote || (isOnlineDoc && !yjsResolved);
+  const pageLoading = effectivelyLoading;
+
+  const handleOpenSyncMerge = useCallback(() => {
+    dismissSyncConflict();
+    if (panelMode) {
+      openPanel(
+        PANEL_TYPES.DOC_SYNC_MERGE,
+        { id: docId },
+        { title: `Đồng bộ: ${doc?.title || `Doc #${docId}`}`, singleton: true }
+      );
+    } else {
+      navigate(`/docs/${docId}/sync`);
+    }
+  }, [dismissSyncConflict, panelMode, openPanel, docId, doc?.title, navigate]);
 
   const checkCurrentFileStatus = useCallback(
     async (currentContent?: unknown, currentTitle?: string) => {
@@ -1157,6 +1172,9 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           onExport={() => setExportModalOpen(true)}
           onRestoreFromServer={handleRestoreFromServer}
           isRestoringFromServer={isRestoringFromServer}
+          hasServerDiff={hasServerDiff}
+          onOpenSyncMerge={handleOpenSyncMerge}
+          onDismissServerDiff={dismissSyncConflict}
         />
       )}
 

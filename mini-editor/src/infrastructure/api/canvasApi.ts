@@ -8,6 +8,7 @@ import {
 } from "@/core/interfaces/canvas";
 import { getAccessToken } from "@/infrastructure/tauri/authBridge";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
+import { clearTombstones, clearAllTombstones } from "@/infrastructure/tauri/tombstoneService";
 import { parseOrHashId } from "@/core/utils/idUtils";
 import {
   listCanvasFromSqlite,
@@ -86,7 +87,7 @@ export const canvasApi = baseApi.injectEndpoints({
                         typeof r.scene === "string"
                           ? r.scene
                           : JSON.stringify(r.scene ?? { elements: [], appState: {}, files: {} });
-                      await upsertCanvasFromServerInSqlite(targetId, {
+                      const saved = await upsertCanvasFromServerInSqlite(targetId, {
                         title: typeof r.title === "string" && r.title ? r.title : "Untitled Canvas",
                         scene: sceneStr,
                         metadata:
@@ -103,7 +104,9 @@ export const canvasApi = baseApi.injectEndpoints({
                         backendUuid: remoteId && !/^\d+$/.test(remoteId) ? remoteId : null,
                         slug,
                       });
-                      changed = true;
+                      if (saved) {
+                        changed = true;
+                      }
                     }
                   } else {
                     // Fallback: hydrate any missing canvases stored in Git workspace (`canvases/*.json`)
@@ -127,7 +130,7 @@ export const canvasApi = baseApi.injectEndpoints({
                           typeof parsed.scene === "string"
                             ? parsed.scene
                             : JSON.stringify(parsed.scene ?? { elements: [], appState: {}, files: {} });
-                        await upsertCanvasFromServerInSqlite(numId, {
+                        const saved = await upsertCanvasFromServerInSqlite(numId, {
                           title: typeof parsed.title === "string" ? parsed.title : base,
                           scene: sceneStr,
                           metadata:
@@ -143,7 +146,9 @@ export const canvasApi = baseApi.injectEndpoints({
                           status: 1,
                           slug: typeof parsed.slug === "string" ? parsed.slug : base,
                         });
-                        changed = true;
+                        if (saved) {
+                          changed = true;
+                        }
                       } catch {
                         // ignore malformed canvas git file
                       }
@@ -302,6 +307,7 @@ export const canvasApi = baseApi.injectEndpoints({
                 url: `/github/files/delete?path=${encodeURIComponent(`canvases/canvas-${id}.json`)}`,
                 method: "DELETE",
               });
+              await clearTombstones("canvas", [id, `canvas-${id}`]);
             }
           } catch {
             // non-fatal if canvas is not on git
@@ -398,17 +404,29 @@ export const canvasApi = baseApi.injectEndpoints({
                 : new Date().toISOString();
 
           if (isTauri()) {
-            const saved = await upsertCanvasFromServerInSqlite(targetId, {
-              title,
-              scene: sceneStr,
-              metadata: rawMeta,
-              lastSync,
-              status,
+            await clearTombstones("canvas", [
+              targetId,
+              `canvas-${targetId}`,
               backendUuid,
               slug,
-            });
-            api.dispatch(canvasApi.util.upsertQueryData("getCanvasById", saved.id, saved));
-            return saved;
+            ]);
+            const saved = await upsertCanvasFromServerInSqlite(
+              targetId,
+              {
+                title,
+                scene: sceneStr,
+                metadata: rawMeta,
+                lastSync,
+                status,
+                backendUuid,
+                slug,
+              },
+              { ignoreTombstone: true }
+            );
+            if (saved) {
+              api.dispatch(canvasApi.util.upsertQueryData("getCanvasById", saved.id, saved));
+              return saved;
+            }
           }
 
           const dto: CanvasDto = {
@@ -479,6 +497,9 @@ export const canvasApi = baseApi.injectEndpoints({
             }
           }
 
+          if (isTauri()) {
+            await clearAllTombstones("canvas");
+          }
           for (const remote of allRemote) {
             const saved = await saveRemoteCanvas(remote);
             restored.push(saved);

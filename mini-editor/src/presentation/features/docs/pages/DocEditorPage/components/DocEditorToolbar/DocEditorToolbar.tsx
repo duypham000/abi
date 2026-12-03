@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
+import { Button, Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
 import type { DeleteScope } from "@/infrastructure/api/docsApi";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import type { InputRef, MenuProps } from "antd";
@@ -94,6 +94,9 @@ interface DocEditorToolbarProps {
   onExport: () => void;
   onRestoreFromServer?: () => void;
   isRestoringFromServer?: boolean;
+  hasServerDiff?: boolean;
+  onOpenSyncMerge?: () => void;
+  onDismissServerDiff?: () => void;
 }
 
 function formatSyncTime(iso: string | null | undefined): string {
@@ -169,6 +172,9 @@ export function DocEditorToolbar({
   onExport,
   onRestoreFromServer,
   isRestoringFromServer = false,
+  hasServerDiff = false,
+  onOpenSyncMerge,
+  onDismissServerDiff,
 }: DocEditorToolbarProps) {
   const titleInputRef = useRef<InputRef>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -579,27 +585,70 @@ export function DocEditorToolbar({
         <span className="toolbar-divider" />
 
         {onRestoreFromServer && (
-          <Tooltip title="Khôi phục từ Server">
-            <button
-              className="toolbar-btn"
-              disabled={isRestoringFromServer}
-              onClick={() =>
-                Modal.confirm({
-                  title: "Khôi phục tài liệu từ Server?",
-                  content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
-                  okText: "Khôi phục",
-                  cancelText: "Huỷ",
-                  onOk: () => onRestoreFromServer(),
-                })
-              }
-            >
-              {isRestoringFromServer ? (
-                <LoadingOutlined className="toolbar-btn-icon" spin />
-              ) : (
-                <CloudDownloadOutlined className="toolbar-btn-icon" />
-              )}
-            </button>
-          </Tooltip>
+          <Popover
+            open={Boolean(hasServerDiff)}
+            placement="bottomRight"
+            trigger={[]}
+            content={
+              <div style={{ maxWidth: 270 }}>
+                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 10 }}>
+                  Phát hiện dữ liệu từ server có thay đổi, có đồng bộ dữ liệu?
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  {onDismissServerDiff && (
+                    <Button size="small" onClick={onDismissServerDiff}>
+                      Để sau
+                    </Button>
+                  )}
+                  {onOpenSyncMerge && (
+                    <Button size="small" type="primary" onClick={onOpenSyncMerge}>
+                      Đồng bộ dữ liệu
+                    </Button>
+                  )}
+                </div>
+              </div>
+            }
+          >
+            <Tooltip title={hasServerDiff ? "Phát hiện thay đổi từ Server" : "Khôi phục từ Server"}>
+              <button
+                className={`toolbar-btn${hasServerDiff ? " toolbar-btn--active" : ""}`}
+                style={hasServerDiff ? { position: "relative" } : undefined}
+                disabled={isRestoringFromServer}
+                onClick={() => {
+                  if (hasServerDiff && onOpenSyncMerge) {
+                    onOpenSyncMerge();
+                    return;
+                  }
+                  Modal.confirm({
+                    title: "Khôi phục tài liệu từ Server?",
+                    content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
+                    okText: "Khôi phục",
+                    cancelText: "Huỷ",
+                    onOk: () => onRestoreFromServer(),
+                  });
+                }}
+              >
+                {isRestoringFromServer ? (
+                  <LoadingOutlined className="toolbar-btn-icon" spin />
+                ) : (
+                  <CloudDownloadOutlined className="toolbar-btn-icon" />
+                )}
+                {hasServerDiff && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: 4,
+                      right: 4,
+                      width: 7,
+                      height: 7,
+                      borderRadius: "50%",
+                      backgroundColor: "#f59e0b",
+                    }}
+                  />
+                )}
+              </button>
+            </Tooltip>
+          </Popover>
         )}
 
         <Tooltip title={starred ? "Remove from favorites" : "Add to favorites"}>

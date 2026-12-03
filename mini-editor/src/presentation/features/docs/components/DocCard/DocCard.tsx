@@ -21,6 +21,14 @@ interface DocCardProps {
   isRestoring?: boolean;
 }
 
+function formatModifiedDate(timestamp: string | null | undefined): string {
+  if (!timestamp) return "No changes yet";
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return "No changes yet";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export default function DocCard({
   doc,
   onDelete,
@@ -35,20 +43,18 @@ export default function DocCard({
   const { layout, openPanel } = useGoldenLayout();
   const { isDocOnGit, getDocGitStatus } = useGitTrackedEntities();
 
-  const formattedDate = doc.lastSync
-    ? new Date(doc.lastSync).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "No changes yet";
+  const timestamp = doc.updatedAt || doc.lastSync;
+  const formattedDate = formatModifiedDate(timestamp);
+  const fullDateTitle = formattedDate;
+  const isPublished = doc.status === 1;
 
   return (
     <div
-      className={`doc-card${selected ? " is-selected" : ""}`}
-      onClick={() => layout
-        ? openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true })
-        : navigate(`/docs/${doc.id}`)
+      className={`doc-card${onToggleSelect ? " has-checkbox" : ""}${selected ? " is-selected" : ""}`}
+      onClick={() =>
+        layout
+          ? openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true })
+          : navigate(`/docs/${doc.id}`)
       }
     >
       {onToggleSelect && (
@@ -61,27 +67,47 @@ export default function DocCard({
           aria-label="Select document"
         />
       )}
-      <div className="doc-card-icon">
-        <FileText size={16} />
-      </div>
-      <div className="doc-card-body">
-        <h3 className="doc-card-title">
-          <span className="doc-card-title-text">{doc.title || "Untitled"}</span>
+
+      <div className="doc-card-main">
+        <div className="doc-card-name">
+          <span className="doc-card-icon">
+            <FileText size={16} />
+          </span>
+          <span className="doc-card-title-text" title={doc.title || "Untitled"}>
+            {doc.title || "Untitled"}
+          </span>
           <EntityGitBadge
             isOnGit={isDocOnGit(doc.slug, doc.backendUuid, doc.id)}
             gitStatus={getDocGitStatus(doc.slug, doc.backendUuid, doc.id)}
             size={12}
           />
-          {doc.seriesName && (
-            <span className="doc-card-badge doc-card-badge--series">
-              {doc.seriesName}
+        </div>
+
+        <div className="doc-card-submeta">
+          <div className="doc-card-series">
+            {doc.seriesName ? (
+              <span className="doc-card-badge doc-card-badge--series" title={doc.seriesName}>
+                {doc.seriesName}
+              </span>
+            ) : (
+              <span className="doc-card-empty-cell">—</span>
+            )}
+          </div>
+
+          <div className="doc-card-status">
+            <span className={`doc-card-badge ${isPublished ? "doc-card-badge--published" : "doc-card-badge--draft"}`}>
+              {isPublished ? "Published" : "Draft"}
             </span>
-          )}
-        </h3>
-        <div className="doc-card-meta">
-          <span className="doc-card-date">{formattedDate}</span>
+          </div>
+
+          <div className="doc-card-meta">
+            <span className="doc-card-date" title={fullDateTitle}>
+              {formattedDate}
+            </span>
+          </div>
         </div>
       </div>
+
       <div className="doc-card-actions">
         {onRestore && (
           <button

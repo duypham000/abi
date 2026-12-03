@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSelector, useDispatch } from "react-redux";
 import { message, Select } from "antd";
@@ -8,13 +8,14 @@ import { type RootState, type AppDispatch } from "@/presentation/store";
 import { setPageTitle } from "@/presentation/store/appSlice";
 import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
+import { usePersistedState } from "@/presentation/hooks/usePersistedState";
 import { addRecent } from "../../utils/recentDocs";
 import { useDocs } from "../../hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation, useRestoreDocsFromServerMutation, type DeleteScope } from "@/infrastructure/api/docsApi";
 import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import { ImportModal, type ImportFormat, type ImportTextFormat } from "../DocEditorPage/components/ImportModal/ImportModal";
-import DocList from "../../components/DocList";
+import DocList, { type DocSortConfig, type DocSortField } from "../../components/DocList";
 import { SeriesManagerModal } from "../../components";
 import "./DocsPage.scss";
 
@@ -30,8 +31,18 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   
   const [selectedSeriesId, setSelectedSeriesId] = useState<number | undefined>(undefined);
   const [seriesManagerOpen, setSeriesManagerOpen] = useState(false);
+  const [sortConfig, setSortConfig] = usePersistedState<DocSortConfig>("docs-list-sort", {
+    field: "updatedAt",
+    direction: "DESC",
+  });
 
-  const { docs, isLoading, isDeleting, deleteDoc } = useDocs(0, 20, selectedSeriesId);
+  const { docs, isLoading, isDeleting, deleteDoc } = useDocs(
+    0,
+    20,
+    selectedSeriesId,
+    sortConfig.field,
+    sortConfig.direction
+  );
 
   const { data: seriesList, isLoading: seriesLoading } = useListSeriesQuery({ page: 0, size: 100 });
 
@@ -53,8 +64,73 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
     { skip: !debouncedQuery }
   );
 
-  const displayDocs = debouncedQuery ? (searchResults ?? []) : docs;
+  const seriesNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const s of seriesList?.items ?? []) {
+      map.set(s.id, s.name);
+    }
+    return map;
+  }, [seriesList]);
+
+  const rawDocs = debouncedQuery ? (searchResults ?? []) : docs;
+  const displayDocs = useMemo(() => {
+    const enriched = rawDocs.map((d) =>
+      !d.seriesName && d.seriesId && seriesNameById.has(d.seriesId)
+        ? { ...d, seriesName: seriesNameById.get(d.seriesId) ?? null }
+        : d
+    );
+    const dir = sortConfig.direction === "ASC" ? 1 : -1;
+    return [...enriched].sort((a, b) => {
+      let cmp = 0;
+      switch (sortConfig.field) {
+        case "title":
+          cmp = (a.title || "Untitled").localeCompare(b.title || "Untitled", undefined, {
+            sensitivity: "base",
+          });
+          break;
+        case "series": {
+          const sa = a.seriesName || "";
+          const sb = b.seriesName || "";
+          if (!sa && !sb) cmp = 0;
+          else if (!sa) return 1; // Keep unassigned series at the bottom
+          else if (!sb) return -1;
+          else cmp = sa.localeCompare(sb, undefined, { sensitivity: "base" });
+          break;
+        }
+        case "status":
+          cmp = (a.status ?? 0) - (b.status ?? 0);
+          break;
+        case "updatedAt":
+        default: {
+          const ta = Date.parse(a.updatedAt || a.lastSync || "") || 0;
+          const tb = Date.parse(b.updatedAt || b.lastSync || "") || 0;
+          cmp = ta - tb;
+          break;
+        }
+      }
+      if (cmp !== 0) return cmp * dir;
+      return b.id - a.id;
+    });
+  }, [rawDocs, seriesNameById, sortConfig]);
+
   const isLoadingDisplay = debouncedQuery ? isSearching : isLoading;
+
+  const handleSortChange = useCallback(
+    (field: DocSortField) => {
+      if (sortConfig.field === field) {
+        setSortConfig({
+          field,
+          direction: sortConfig.direction === "ASC" ? "DESC" : "ASC",
+        });
+      } else {
+        setSortConfig({
+          field,
+          direction: field === "title" || field === "series" ? "ASC" : "DESC",
+        });
+      }
+    },
+    [sortConfig, setSortConfig]
+  );
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -361,7 +437,7 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
               </div>
             </div>
 
-            <div className="docs-page-search" style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+            <div className="docs-page-search">
               <input
                 type="text"
                 placeholder="Search docs…"
@@ -375,11 +451,27 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
                 loading={seriesLoading}
                 value={selectedSeriesId}
                 onChange={(val) => setSelectedSeriesId(val)}
-                style={{ width: 220 }}
+                className="docs-page-search__select"
                 options={(seriesList?.items ?? []).map((s) => ({
                   value: s.id,
                   label: s.name,
                 }))}
+              />
+              <Select
+                value={`${sortConfig.field}:${sortConfig.direction}`}
+                onChange={(val) => {
+                  const [field, direction] = val.split(":") as [DocSortField, "ASC" | "DESC"];
+                  setSortConfig({ field, direction });
+                }}
+                className="docs-page-search__sort"
+                options={[
+                  { value: "updatedAt:DESC", label: "Modified (Newest)" },
+                  { value: "updatedAt:ASC", label: "Modified (Oldest)" },
+                  { value: "title:ASC", label: "Name (A → Z)" },
+                  { value: "title:DESC", label: "Name (Z → A)" },
+                  { value: "series:ASC", label: "Series (A → Z)" },
+                  { value: "status:DESC", label: "Status (Published first)" },
+                ]}
               />
             </div>
 
@@ -440,6 +532,8 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
               onToggleSelect={handleToggleSelect}
               onRestore={handleRestoreOne}
               restoringId={restoringId}
+              sortConfig={sortConfig}
+              onSortChange={handleSortChange}
             />
           </section>
     </main>

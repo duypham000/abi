@@ -5,10 +5,11 @@ import { docsApi, useGetDocByIdQuery, useUpdateDocMutation } from "@/infrastruct
 import {
   setDocSaveState,
   clearDocSaveState,
+  selectDocSyncConflict,
   type DocPersistenceState,
 } from "@/presentation/store/docsSlice";
 import { setPageTitle, selectIsOnline, connectionLost } from "@/presentation/store/appSlice";
-import type { AppDispatch } from "@/presentation/store";
+import type { AppDispatch, RootState } from "@/presentation/store";
 import type { DocDto, DocMetadata, DocRequest } from "@/core/interfaces/docs";
 import { serializeDocMetadata } from "@/core/interfaces/docs";
 import {
@@ -119,8 +120,11 @@ export function useDocEditor(
 
   const dispatch = useDispatch<AppDispatch>();
   const isOnline = useSelector(selectIsOnline);
-
   const skip = !Number.isFinite(id) || id < 0;
+  const reduxSyncConflict = useSelector((state: RootState) =>
+    skip ? null : selectDocSyncConflict(state, id)
+  );
+  const [dismissedConflictHash, setDismissedConflictHash] = useState<string | null>(null);
   const { data: backendData, error, isLoading: backendLoading, isFetching } = useGetDocByIdQuery(id, {
     skip,
     refetchOnMountOrArgChange: true,
@@ -308,6 +312,7 @@ export function useDocEditor(
     setUnsyncedLocalDoc(undefined);
     setCachedDoc(undefined);
     setLivePatch(null);
+    setDismissedConflictHash(null);
     setCacheLoading(false);
     setIsSavingLocal(false);
     setIsSavingRemote(false);
@@ -410,6 +415,8 @@ export function useDocEditor(
               !isCollabActiveRef.current &&
               backendData &&
               !error &&
+              !backendData.remoteDiff &&
+              !reduxSyncConflict &&
               backendData.remoteStatus === "online" &&
               !snap.hasUnsyncedRemoteChanges &&
               snap.doc.content
@@ -973,6 +980,16 @@ export function useDocEditor(
     ]
   );
 
+  const syncConflict = reduxSyncConflict ?? backendData?.remoteDiff ?? null;
+  const hasServerDiff = Boolean(
+    syncConflict && dismissedConflictHash !== syncConflict.serverRemoteHash
+  );
+  const dismissSyncConflict = useCallback(() => {
+    if (syncConflict) {
+      setDismissedConflictHash(syncConflict.serverRemoteHash);
+    }
+  }, [syncConflict]);
+
   const setCollabActive = useCallback((active: boolean) => {
     isCollabActiveRef.current = active;
   }, []);
@@ -1095,6 +1112,9 @@ export function useDocEditor(
       getLatestSnapshot: () => null,
       applyExternalSyncedDoc: noop as (doc: DocDto) => void,
       setCollabActive: noop as (active: boolean) => void,
+      syncConflict: null,
+      hasServerDiff: false,
+      dismissSyncConflict: () => {},
     };
   }
 
@@ -1126,5 +1146,8 @@ export function useDocEditor(
     getLatestSnapshot,
     applyExternalSyncedDoc,
     setCollabActive,
+    syncConflict,
+    hasServerDiff,
+    dismissSyncConflict,
   };
 }

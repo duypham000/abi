@@ -6,11 +6,19 @@ import {
 } from "@/infrastructure/api/docsApi";
 import type { DocRequest } from "@/core/interfaces/docs";
 
-export function useDocs(page = 0, size = 20, seriesId?: number) {
+export function useDocs(
+  page = 0,
+  size = 20,
+  seriesId?: number,
+  sortBy?: string,
+  sortDirection?: string
+) {
   const { data, isLoading, isFetching, refetch } = useListDocsQuery({
     seriesId,
     page,
     size,
+    sortBy,
+    sortDirection,
   });
   const [createDoc, { isLoading: isCreating }] = useCreateDocMutation();
   const [deleteDoc, { isLoading: isDeleting }] = useDeleteDocMutation();

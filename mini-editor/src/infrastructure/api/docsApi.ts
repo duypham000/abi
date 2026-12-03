@@ -1,10 +1,12 @@
 import { baseApi, PageResult, ScrollResult } from "./baseApi";
-import type { DocDto, DocRequest, DocRevisionDto, DocRevisionSummaryDto, BinAnalysisDto } from "@/core/interfaces/docs";
+import type { DocDto, DocRemoteDiff, DocRequest, DocRevisionDto, DocRevisionSummaryDto, BinAnalysisDto } from "@/core/interfaces/docs";
 import type { EsIndexInfo } from "@/core/interfaces/search";
 import { parseOrHashId } from "@/core/utils/idUtils";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { getAccessToken } from "@/infrastructure/tauri/authBridge";
 import { enqueue, clearQueueForEntity } from "@/infrastructure/tauri/outboxService";
+import { clearTombstones, clearAllTombstones } from "@/infrastructure/tauri/tombstoneService";
+import { setDocSyncConflict, clearDocSyncConflict } from "@/presentation/store/docsSlice";
 
 export type DeleteScope = "local" | "server";
 export type DeleteDocArg = number | { id: number; scope?: DeleteScope };
@@ -66,6 +68,8 @@ export function normalizeRemoteDoc(raw: unknown): DocDto {
       : slugMatch
         ? Number(slugMatch[1])
         : parseOrHashId(String(rawId ?? uuid ?? Date.now()), "doc-");
+  const lastSync = (obj.lastSync as string | null) ?? (obj.updated_at as string | null) ?? null;
+  const updatedAt = (obj.updatedAt as string | null) ?? (obj.updated_at as string | null) ?? lastSync;
   return {
     id: numId,
     title: typeof obj.title === "string" ? obj.title : "Untitled",
@@ -73,7 +77,8 @@ export function normalizeRemoteDoc(raw: unknown): DocDto {
     plainText: (obj.plainText as string | null) ?? null,
     metadata: (obj.metadata as string | null) ?? null,
     status: normalizeDocStatus(obj.status),
-    lastSync: (obj.lastSync as string | null) ?? (obj.updated_at as string | null) ?? null,
+    lastSync,
+    updatedAt,
     createdBy: (obj.createdBy as DocDto["createdBy"]) ?? null,
     yjsState: (obj.yjsState as string | null) ?? null,
     backendUuid: uuid,
@@ -91,7 +96,7 @@ export const docsApi = baseApi.injectEndpoints({
       queryFn: async (args, api, _extraOptions, fetchWithBaseQuery) => {
         if (isTauri()) {
           try {
-            const data = await listDocsFromSqlite(args || undefined);
+            const data = await listDocsFromSqlite({ ...(args || {}), includeContent: false });
             const listStartEpochs = new Map<number, number>(
               data.items.map((d) => [d.id, getDocEpoch(d.id)])
             );
@@ -99,7 +104,7 @@ export const docsApi = baseApi.injectEndpoints({
               try {
                 const token = await getAccessToken();
                 if (token && token !== "local-standalone-token") {
-                  const { seriesId, page = 0, size = 20, sortBy = "id", sortDirection = "ASC" } = args || {};
+                  const { seriesId, page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
                   const res = await fetchWithBaseQuery({
                     url: "/docs/list",
                     params: { seriesId, page: page + 1, page_size: size, size, sortBy, sortDirection },
@@ -107,16 +112,20 @@ export const docsApi = baseApi.injectEndpoints({
                   if (res.data && typeof res.data === "object" && "items" in (res.data as Record<string, unknown>)) {
                     const items = (res.data as PageResult<DocDto>).items;
                     if (Array.isArray(items) && items.length > 0) {
+                      let anyChanged = false;
                       for (const item of items) {
                         const normalized = normalizeRemoteDoc(item);
                         const startEp = listStartEpochs.get(normalized.id);
                         if (startEp !== undefined && getDocEpoch(normalized.id) !== startEp) {
                           continue;
                         }
-                        await cacheDoc(normalized);
+                        const changed = await cacheDoc(normalized);
+                        if (changed) anyChanged = true;
                       }
-                      const fresh = await listDocsFromSqlite(args || undefined);
-                      api.dispatch(docsApi.util.upsertQueryData("listDocs", args, fresh));
+                      if (anyChanged) {
+                        const fresh = await listDocsFromSqlite({ ...(args || {}), includeContent: false });
+                        api.dispatch(docsApi.util.upsertQueryData("listDocs", args, fresh));
+                      }
                     }
                   }
                 }
@@ -132,7 +141,7 @@ export const docsApi = baseApi.injectEndpoints({
             return { error: { status: 500, statusText: String(err), data: String(err) } };
           }
         }
-        const { seriesId, page = 0, size = 20, sortBy = "id", sortDirection = "ASC" } = args || {};
+        const { seriesId, page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
         const result = await fetchWithBaseQuery({
           url: "/docs/list",
           params: { seriesId, page: page + 1, page_size: size, size, sortBy, sortDirection },
@@ -198,9 +207,36 @@ export const docsApi = baseApi.injectEndpoints({
                     if (getDocEpoch(id) !== startEpoch) {
                       return;
                     }
-                    const canOverwriteLocal = !preSnap || !preSnap.hasUnsyncedRemoteChanges;
+                    const serverDoc = normalizeRemoteDoc(res.data);
+                    const serverRemoteHash = computeDocRemoteHashSync({
+                      title: serverDoc.title,
+                      content: serverDoc.content,
+                      status: serverDoc.status,
+                    });
+
+                    if (preSnap && serverRemoteHash !== preSnap.remoteHash) {
+                      const remoteDiff: DocRemoteDiff = {
+                        docId: id,
+                        localDoc: preSnap.doc,
+                        serverDoc,
+                        localRemoteHash: preSnap.remoteHash,
+                        serverRemoteHash,
+                        detectedAt: new Date().toISOString(),
+                      };
+                      api.dispatch(setDocSyncConflict(remoteDiff));
+                      api.dispatch(
+                        docsApi.util.upsertQueryData("getDocById", id, {
+                          ...preSnap.doc,
+                          remoteStatus: "online",
+                          remoteDiff,
+                        })
+                      );
+                      return;
+                    }
+
+                    api.dispatch(clearDocSyncConflict(id));
                     const linked = await linkRemoteDocToLocal(id, res.data as Record<string, unknown>, {
-                      force: canOverwriteLocal,
+                      force: true,
                     });
                     if (getDocEpoch(id) !== startEpoch) {
                       return;
@@ -211,6 +247,7 @@ export const docsApi = baseApi.injectEndpoints({
                       docsApi.util.upsertQueryData("getDocById", id, {
                         ...nextDoc,
                         remoteStatus: snap?.hasUnsyncedRemoteChanges ? "local-only" : "online",
+                        remoteDiff: null,
                       })
                     );
                   } else if (res.error && (res.error as { status?: number }).status === 404) {
@@ -476,10 +513,14 @@ export const docsApi = baseApi.injectEndpoints({
         const scope: DeleteScope = typeof arg === "number" ? "server" : (arg.scope ?? "server");
         let remoteId: number | string = `doc-${id}`;
         let gitSlug = `doc-${id}`;
+        let existingBackendUuid: string | null = null;
+        let existingSlug: string | null = null;
 
         if (isTauri()) {
           try {
             const existing = await getDocFromSqlite(id);
+            existingBackendUuid = existing?.backendUuid ?? null;
+            existingSlug = existing?.slug ?? null;
             if (existing?.backendUuid) remoteId = existing.backendUuid;
             else if (existing?.slug) remoteId = existing.slug;
             if (existing?.slug) gitSlug = existing.slug;
@@ -509,6 +550,15 @@ export const docsApi = baseApi.injectEndpoints({
               // non-fatal if file is not on git
             }
             if (!delRes.error || (delRes.error as { status?: number })?.status === 404) {
+              if (isTauri()) {
+                await clearTombstones("doc", [
+                  id,
+                  `doc-${id}`,
+                  remoteId,
+                  existingBackendUuid,
+                  existingSlug,
+                ]);
+              }
               return { data: undefined };
             }
           }
@@ -522,6 +572,11 @@ export const docsApi = baseApi.injectEndpoints({
             op: "delete",
             localId: `doc-${id}`,
             backendId: id,
+            payload: {
+              remoteId,
+              backendUuid: existingBackendUuid,
+              slug: existingSlug,
+            },
           });
         }
 
@@ -691,6 +746,15 @@ export const docsApi = baseApi.injectEndpoints({
 
             const res = await fetchWithBaseQuery(`/docs/${remoteId}`);
             if (res.data) {
+              if (isTauri()) {
+                await clearTombstones("doc", [
+                  id,
+                  `doc-${id}`,
+                  remoteId,
+                  existing?.backendUuid,
+                  existing?.slug,
+                ]);
+              }
               const linked = isTauri()
                 ? await linkRemoteDocToLocal(id, res.data as Record<string, unknown>, { force: true })
                 : null;
@@ -736,6 +800,14 @@ export const docsApi = baseApi.injectEndpoints({
                     : (existing?.backendUuid ?? null);
 
                 if (isTauri()) {
+                  await clearTombstones("doc", [
+                    id,
+                    `doc-${id}`,
+                    nextSlug,
+                    nextUuid,
+                    existing?.backendUuid,
+                    existing?.slug,
+                  ]);
                   await saveDocLocally(
                     id,
                     {
@@ -778,10 +850,13 @@ export const docsApi = baseApi.injectEndpoints({
               ? pullData.items
               : [];
 
+          if (isTauri()) {
+            await clearAllTombstones("doc");
+          }
           for (const raw of rawItems) {
             const docDto = normalizeRemoteDoc(raw);
             if (isTauri()) {
-              await cacheDoc(docDto, { force: true });
+              await cacheDoc(docDto, { force: true, ignoreTombstone: true });
             }
             restored.push(docDto);
           }

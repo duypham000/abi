@@ -15,6 +15,15 @@ export interface DocRevisionDto extends DocRevisionSummaryDto {
   plainText: string | null;
 }
 
+export interface DocRemoteDiff {
+  docId: number;
+  localDoc: DocDto;
+  serverDoc: DocDto;
+  localRemoteHash: string;
+  serverRemoteHash: string;
+  detectedAt: string;
+}
+
 export interface DocDto {
   id: number;
   title: string;
@@ -32,6 +41,7 @@ export interface DocDto {
   remoteStatus?: "pending" | "online" | "local-only";
   remoteSyncError?: string | null;
   remoteSyncNetworkError?: boolean;
+  remoteDiff?: DocRemoteDiff | null;
   localHash?: string | null;
   syncedHash?: string | null;
   updatedAt?: string | null;

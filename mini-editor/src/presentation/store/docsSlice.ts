@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import type { DocRemoteDiff } from "@/core/interfaces/docs";
 
 export type DocPersistenceState = "unsaved" | "saving" | "saved-local" | "synced" | "error";
 
@@ -17,12 +18,14 @@ interface DocsState {
   currentDocId: number | null;
   isDirty: boolean;
   byId: Record<number, DocSaveSnapshotState>;
+  syncConflicts: Record<number, DocRemoteDiff>;
 }
 
 const initialState: DocsState = {
   currentDocId: null,
   isDirty: false,
   byId: {},
+  syncConflicts: {},
 };
 
 const docsSlice = createSlice({
@@ -54,12 +57,28 @@ const docsSlice = createSlice({
         state.isDirty = false;
       }
     },
+    setDocSyncConflict(state, action: PayloadAction<DocRemoteDiff>) {
+      state.syncConflicts[action.payload.docId] = action.payload;
+    },
+    clearDocSyncConflict(state, action: PayloadAction<number>) {
+      delete state.syncConflicts[action.payload];
+    },
   },
 });
 
-export const { setCurrentDocId, setDirty, setDocSaveState, clearDocSaveState } = docsSlice.actions;
+export const {
+  setCurrentDocId,
+  setDirty,
+  setDocSaveState,
+  clearDocSaveState,
+  setDocSyncConflict,
+  clearDocSyncConflict,
+} = docsSlice.actions;
 
 export const selectDocSaveState = (state: { docs: DocsState }, docId: number): DocSaveSnapshotState | null =>
   state.docs.byId[docId] ?? null;
+
+export const selectDocSyncConflict = (state: { docs: DocsState }, docId: number): DocRemoteDiff | null =>
+  state.docs.syncConflicts[docId] ?? null;
 
 export default docsSlice.reducer;

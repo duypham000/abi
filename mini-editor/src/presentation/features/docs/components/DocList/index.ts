@@ -1,1 +1,1 @@
-export { default } from "./DocList";
+export { default, type DocSortConfig, type DocSortDirection, type DocSortField } from "./DocList";

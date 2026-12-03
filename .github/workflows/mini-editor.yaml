@@ -37,6 +37,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-tags: true
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -62,42 +64,70 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - id: version
-        name: Sync version from branch or tag
+        name: Sync and auto-increment patch version from branch or tag
         shell: bash
         run: |
           REF="${GITHUB_REF_NAME}"
           echo "Processing ref: $REF"
-          # Extract version from release/1.1, release/v1.1, v1.1.0, or mini-editor-v1.1.0
-          RAW_VER=$(echo "$REF" | sed -E 's/^(refs\/heads\/|refs\/tags\/)?(release\/|mini-editor-)?v?//')
-          
-          # Normalize to semantic version X.Y.Z
-          if [[ "$RAW_VER" =~ ^[0-9]+$ ]]; then
-            SEMVER="${RAW_VER}.0.0"
-          elif [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+$ ]]; then
-            SEMVER="${RAW_VER}.0"
-          elif [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            SEMVER="${RAW_VER}"
-          else
-            SEMVER=""
-          fi
-
-          if [ -n "$SEMVER" ]; then
-            BUNDLE_VER="${SEMVER%%-*}"; BUNDLE_VER="${BUNDLE_VER%%+*}"
-            node -e "const f='src-tauri/tauri.conf.json';const j=require('./'+f);j.version='$BUNDLE_VER';require('fs').writeFileSync(f, JSON.stringify(j,null,2)+'\n')"
-            node -e "const f='package.json';const j=require('./'+f);j.version='$BUNDLE_VER';require('fs').writeFileSync(f, JSON.stringify(j,null,2)+'\n')"
-            echo "Successfully updated version to: $BUNDLE_VER"
-          else
-            BUNDLE_VER=$(node -p "require('./package.json').version")
-            echo "Ref $REF is not a versioned name, using default configuration version: $BUNDLE_VER"
-          fi
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            # Explicit tag push (e.g. v0.2.0 or mini-editor-v0.2.0): use tag version as-is
+            RAW_VER=$(echo "$REF" | sed -E 's/^(mini-editor-)?v?//')
+            BUNDLE_VER="${RAW_VER%%-*}"; BUNDLE_VER="${BUNDLE_VER%%+*}"
             TAG_NAME="${GITHUB_REF_NAME}"
             RELEASE_TITLE="Release ${GITHUB_REF_NAME}"
           else
+            # Extract X.Y prefix from branch name (e.g. release/0.2, release/v0.2, release/1.1)
+            RAW_VER=$(echo "$REF" | sed -E 's/^(refs\/heads\/)?(release\/|mini-editor-)?v?//')
+            PKG_VER=$(node -p "require('./package.json').version")
+
+            if [[ "$RAW_VER" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+              MAJOR_MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+              BRANCH_PATCH="${BASH_REMATCH[4]}"
+            elif [[ "$RAW_VER" =~ ^([0-9]+)$ ]]; then
+              MAJOR_MINOR="${BASH_REMATCH[1]}.0"
+              BRANCH_PATCH=""
+            elif [[ "$PKG_VER" =~ ^([0-9]+)\.([0-9]+) ]]; then
+              MAJOR_MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+              BRANCH_PATCH=""
+            else
+              MAJOR_MINOR="0.1"
+              BRANCH_PATCH=""
+            fi
+
+            git fetch --tags --force >/dev/null 2>&1 || true
+            MAX_TAG_PATCH=$(git tag -l "v${MAJOR_MINOR}.*" "mini-editor-v${MAJOR_MINOR}.*" \
+              | sed -E "s/^(mini-editor-)?v${MAJOR_MINOR//./\\.}\.([0-9]+).*$/\2/" \
+              | grep -E '^[0-9]+$' \
+              | sort -n \
+              | tail -n 1 || true)
+
+            PKG_PATCH=""
+            if [[ "$PKG_VER" =~ ^${MAJOR_MINOR//./\\.}\.([0-9]+) ]]; then
+              PKG_PATCH="${BASH_REMATCH[1]}"
+            fi
+
+            MAX_PATCH=""
+            for p in "$MAX_TAG_PATCH" "$PKG_PATCH" "$BRANCH_PATCH"; do
+              if [ -n "$p" ] && { [ -z "$MAX_PATCH" ] || [ "$p" -gt "$MAX_PATCH" ]; }; then
+                MAX_PATCH="$p"
+              fi
+            done
+
+            if [ -z "$MAX_PATCH" ]; then
+              NEXT_PATCH=0
+            else
+              NEXT_PATCH=$((MAX_PATCH + 1))
+            fi
+
+            BUNDLE_VER="${MAJOR_MINOR}.${NEXT_PATCH}"
             TAG_NAME="v${BUNDLE_VER}"
             RELEASE_TITLE="Release v${BUNDLE_VER}"
           fi
+
+          node -e "const f='src-tauri/tauri.conf.json';const j=require('./'+f);j.version='$BUNDLE_VER';require('fs').writeFileSync(f, JSON.stringify(j,null,2)+'\n')"
+          node -e "const f='package.json';const j=require('./'+f);j.version='$BUNDLE_VER';require('fs').writeFileSync(f, JSON.stringify(j,null,2)+'\n')"
+          echo "Successfully updated version to: $BUNDLE_VER (tag: $TAG_NAME)"
 
           echo "bundle_ver=${BUNDLE_VER}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"

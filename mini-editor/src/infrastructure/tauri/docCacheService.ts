@@ -2,6 +2,7 @@ import { parseOrHashId } from "@/core/utils/idUtils";
 import type { DocDto, DocRequest } from "@/core/interfaces/docs";
 import type { PageResult } from "@/infrastructure/api/baseApi";
 import { getDb, isTauri, now } from "./sqliteDb";
+import { recordTombstones, hasTombstone } from "./tombstoneService";
 import {
   computeDocLocalHashSync,
   computeDocRemoteHashSync,
@@ -41,6 +42,8 @@ export interface SaveDocLocallyOptions {
   markRemoteSynced?: boolean;
   confirmedRemoteHash?: string | null;
   preserveSyncedHash?: boolean;
+  updatedAt?: string | null;
+  lastSynced?: string | null;
 }
 
 let _docSchemaInit: Promise<void> | null = null;
@@ -149,6 +152,9 @@ function computeRowSyncState(row: LocalDoc): {
 const DOC_SELECT_COLS =
   "local_id, backend_id, backend_uuid, slug, title, content, metadata, plain_text, yjs_state, series_id, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
 
+const DOC_SUMMARY_COLS =
+  "local_id, backend_id, backend_uuid, slug, title, NULL AS content, metadata, NULL AS plain_text, NULL AS yjs_state, series_id, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
+
 function extractNumericDocId(val: unknown): number | null {
   if (typeof val === "number" && Number.isFinite(val) && val > 0) return val;
   if (typeof val === "string") {
@@ -169,13 +175,15 @@ function extractNumericDocId(val: unknown): number | null {
 async function findLocalDocRow(
   db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
   id: number | string,
-  slug?: string | null
+  slug?: string | null,
+  uuid?: string | null
 ): Promise<LocalDoc | null> {
   const slugNum = extractNumericDocId(slug);
   const idNum = extractNumericDocId(id);
   const numId = idNum ?? slugNum ?? -1;
   const strId = String(id);
   const slugStr = slug ?? "";
+  const uuidStr = uuid ?? "";
   const withDocPrefix = strId.startsWith("doc-") ? strId : `doc-${strId}`;
   const slugWithDocPrefix = slugStr && !slugStr.startsWith("doc-") ? `doc-${slugStr}` : slugStr;
 
@@ -183,6 +191,7 @@ async function findLocalDocRow(
     `SELECT ${DOC_SELECT_COLS} FROM docs
      WHERE backend_id = ?
         OR backend_uuid = ?
+        OR (? != '' AND backend_uuid = ?)
         OR local_id = ?
         OR local_id = ?
         OR slug = ?
@@ -191,6 +200,8 @@ async function findLocalDocRow(
     [
       numId > 0 ? numId : -1,
       strId,
+      uuidStr,
+      uuidStr,
       strId,
       withDocPrefix,
       strId,
@@ -291,22 +302,71 @@ export async function deduplicateLocalDocs(): Promise<number> {
   return toDelete.size;
 }
 
-export async function listDocsFromSqlite(params?: { page?: number; size?: number; seriesId?: number }): Promise<PageResult<DocDto>> {
+let _dedupOncePromise: Promise<number> | null = null;
+
+function ensureDeduplicatedOnce(): Promise<number> {
+  if (!_dedupOncePromise) {
+    _dedupOncePromise = deduplicateLocalDocs().catch(() => 0);
+  }
+  return _dedupOncePromise;
+}
+
+function resolveSqliteOrderBy(sortBy?: string, sortDirection?: string): string {
+  const dir = sortDirection?.toUpperCase() === "ASC" ? "ASC" : "DESC";
+  switch (sortBy) {
+    case "title":
+      return `LOWER(title) ${dir}, COALESCE(backend_id, 0) DESC, local_id DESC`;
+    case "series":
+      return `CASE WHEN series_id IS NULL THEN 1 ELSE 0 END ASC, series_id ${dir}, COALESCE(strftime('%s', updated_at), 0) DESC, COALESCE(backend_id, 0) DESC`;
+    case "status":
+      return `status ${dir}, COALESCE(strftime('%s', updated_at), 0) DESC, COALESCE(backend_id, 0) DESC`;
+    case "updatedAt":
+    case "lastSync":
+    default:
+      return `COALESCE(strftime('%s', updated_at), 0) ${dir}, updated_at ${dir}, COALESCE(backend_id, 0) DESC, local_id DESC`;
+  }
+}
+
+export async function listDocsFromSqlite(params?: {
+  page?: number;
+  size?: number;
+  seriesId?: number;
+  includeContent?: boolean;
+  sortBy?: string;
+  sortDirection?: string;
+}): Promise<PageResult<DocDto>> {
   const db = await docDb();
   if (!db) return { items: [], total: 0, page: 0, pageSize: 20 };
-  await deduplicateLocalDocs();
+  await ensureDeduplicatedOnce();
+
+  const cols = params?.includeContent === false ? DOC_SUMMARY_COLS : DOC_SELECT_COLS;
+  const page = Math.max(0, params?.page ?? 0);
+  const size = Math.max(1, params?.size ?? 20);
+  const offset = page * size;
+  const orderBy = resolveSqliteOrderBy(params?.sortBy, params?.sortDirection);
+
   let rows: LocalDoc[];
+  let countRows: { cnt: number }[];
   if (params?.seriesId) {
-    rows = await db.select(`SELECT ${DOC_SELECT_COLS} FROM docs WHERE series_id = ? ORDER BY updated_at DESC`, [params.seriesId]);
+    countRows = await db.select(`SELECT COUNT(*) AS cnt FROM docs WHERE series_id = ?`, [params.seriesId]);
+    rows = await db.select(
+      `SELECT ${cols} FROM docs WHERE series_id = ? ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      [params.seriesId, size, offset]
+    );
   } else {
-    rows = await db.select(`SELECT ${DOC_SELECT_COLS} FROM docs ORDER BY updated_at DESC`);
+    countRows = await db.select(`SELECT COUNT(*) AS cnt FROM docs`);
+    rows = await db.select(
+      `SELECT ${cols} FROM docs ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      [size, offset]
+    );
   }
+  const total = Number(countRows?.[0]?.cnt ?? rows.length);
   const items = rows.map(rowToDocDto);
   return {
     items,
-    total: items.length,
-    page: params?.page ?? 0,
-    pageSize: params?.size ?? (items.length || 20),
+    total,
+    page,
+    pageSize: size,
   };
 }
 
@@ -479,11 +539,36 @@ export async function deleteDocFromSqlite(id: number | string): Promise<void> {
   if (numId) bumpDocEpoch(numId);
   const db = await docDb();
   if (!db) return;
-  const row = await findLocalDocRow(db, id);
-  if (row) {
+
+  const strId = String(id).trim();
+  const withDocPrefix = strId.startsWith("doc-") ? strId : `doc-${strId}`;
+  const effectiveNumId = numId ?? -1;
+  const rows: LocalDoc[] = await db.select(
+    `SELECT ${DOC_SELECT_COLS} FROM docs
+     WHERE backend_id = ?
+        OR backend_uuid = ?
+        OR local_id = ?
+        OR local_id = ?
+        OR slug = ?
+        OR slug = ?`,
+    [effectiveNumId, strId, strId, withDocPrefix, strId, withDocPrefix]
+  );
+
+  const tombstoneKeys: Array<string | number | null | undefined> = [
+    id,
+    numId,
+    numId ? `doc-${numId}` : null,
+    strId,
+    withDocPrefix,
+  ];
+
+  for (const row of rows) {
     if (row.backend_id) bumpDocEpoch(row.backend_id);
+    tombstoneKeys.push(row.local_id, row.backend_id, row.backend_uuid, row.slug);
     await db.execute("DELETE FROM docs WHERE local_id = ?", [row.local_id]);
   }
+
+  await recordTombstones("doc", tombstoneKeys);
 }
 
 export async function searchDocsInSqlite(q: string): Promise<DocDto[]> {
@@ -499,9 +584,12 @@ export async function searchDocsInSqlite(q: string): Promise<DocDto[]> {
 
 // ─── Legacy Cache / Draft exports ──────────────────────────────────────────
 
-export async function cacheDoc(doc: DocDto, opts?: { force?: boolean }): Promise<void> {
+export async function cacheDoc(
+  doc: DocDto,
+  opts?: { force?: boolean; ignoreTombstone?: boolean }
+): Promise<boolean> {
   const db = await docDb();
-  if (!db) return;
+  if (!db) return false;
   const rawObj = doc as unknown as Record<string, unknown>;
   const rawId = rawObj.id;
   const uuid =
@@ -514,7 +602,37 @@ export async function cacheDoc(doc: DocDto, opts?: { force?: boolean }): Promise
       ? rawId
       : slugNumId ?? (uuid ?? String(rawId ?? Date.now()));
 
-  const existing = await findLocalDocRow(db, resolvedId, slug);
+  if (!opts?.ignoreTombstone) {
+    const isDeletedLocally = await hasTombstone("doc", [
+      resolvedId,
+      typeof resolvedId === "number" ? `doc-${resolvedId}` : null,
+      typeof rawId === "string" || typeof rawId === "number" ? rawId : null,
+      uuid,
+      slug,
+    ]);
+    if (isDeletedLocally) {
+      return false;
+    }
+  }
+
+  const rawRemoteUpdatedAt =
+    doc.updatedAt ??
+    (typeof rawObj.updated_at === "string" ? rawObj.updated_at : null) ??
+    doc.lastSync ??
+    (typeof rawObj.last_synced === "string" ? rawObj.last_synced : null);
+  const rawRemoteLastSync =
+    doc.lastSync ??
+    (typeof rawObj.updated_at === "string" ? rawObj.updated_at : null) ??
+    rawRemoteUpdatedAt;
+  const toCanonicalIso = (val: string | null | undefined): string | null => {
+    if (!val) return null;
+    const ms = Date.parse(val);
+    return Number.isNaN(ms) ? val : new Date(ms).toISOString();
+  };
+  const remoteUpdatedAt = toCanonicalIso(rawRemoteUpdatedAt);
+  const remoteLastSync = toCanonicalIso(rawRemoteLastSync);
+
+  const existing = await findLocalDocRow(db, resolvedId, slug, uuid);
   if (existing && !opts?.force) {
     const sync = computeRowSyncState(existing);
     if (sync.hasUnsyncedRemoteChanges) {
@@ -524,8 +642,36 @@ export async function cacheDoc(doc: DocDto, opts?: { force?: boolean }): Promise
           "UPDATE docs SET backend_uuid = COALESCE(backend_uuid, ?), slug = COALESCE(slug, ?) WHERE local_id = ?",
           [uuid, slug, existing.local_id]
         );
+        return true;
       }
-      return;
+      return false;
+    }
+
+    // Check if local updated_at differs from server updated_at (e.g. corrupted by old now() sync)
+    const remoteMs = remoteUpdatedAt ? Date.parse(remoteUpdatedAt) : NaN;
+    const localMs = existing.updated_at ? Date.parse(existing.updated_at) : NaN;
+    const timestampDiffers =
+      !Number.isNaN(remoteMs) &&
+      (Number.isNaN(localMs) || Math.abs(remoteMs - localMs) > 1000);
+
+    // Skip no-op updates so background list sync never overwrites updated_at / last_synced
+    const sameTitle = (doc.title || "Untitled") === (existing.title || "Untitled");
+    const sameContent = doc.content === undefined || doc.content === existing.content;
+    const sameStatus = normalizeDocStatus(doc.status) === normalizeDocStatus(existing.status);
+    const sameSeries = doc.seriesId === undefined || doc.seriesId === null || doc.seriesId === (existing.series_id ?? null);
+    const sameUuid = !uuid || uuid === existing.backend_uuid;
+    const sameSlug = !slug || slug === existing.slug;
+    const sameSyncHash = !uuid || existing.synced_hash === sync.remoteHash;
+    if (sameTitle && sameContent && sameStatus && sameSeries && sameUuid && sameSlug && sameSyncHash && !timestampDiffers) {
+      return false;
+    }
+
+    if (sameTitle && sameContent && sameStatus && sameSeries && sameUuid && sameSlug && sameSyncHash && timestampDiffers && remoteUpdatedAt) {
+      await db.execute(
+        "UPDATE docs SET updated_at = ?, last_synced = COALESCE(?, last_synced) WHERE local_id = ?",
+        [remoteUpdatedAt, remoteLastSync, existing.local_id]
+      );
+      return true;
     }
   }
 
@@ -545,8 +691,14 @@ export async function cacheDoc(doc: DocDto, opts?: { force?: boolean }): Promise
   await saveDocLocally(
     targetKey,
     fieldsToSave,
-    { markRemoteSynced: Boolean(uuid || opts?.force), isDirty: false }
+    {
+      markRemoteSynced: Boolean(uuid || opts?.force),
+      isDirty: false,
+      updatedAt: remoteUpdatedAt,
+      lastSynced: remoteLastSync,
+    }
   );
+  return true;
 }
 
 export async function getCachedDoc(backendId: number): Promise<DocDto | null> {
@@ -611,6 +763,8 @@ export async function saveDocLocally(
     typeof isDirtyOrOpts === "boolean" ? { isDirty: isDirtyOrOpts } : isDirtyOrOpts;
 
   const ts = now();
+  const resolvedUpdatedAt = opts.updatedAt ?? ts;
+  const resolvedLastSynced = opts.lastSynced ?? ts;
   const strId = String(backendId);
   const numId = typeof backendId === "number" ? backendId : Number(backendId);
   if (!isNaN(numId) && numId > 0) bumpDocEpoch(numId);
@@ -686,8 +840,8 @@ export async function saveDocLocally(
         localHash,
         nextSyncedHash,
         opts.markRemoteSynced ? 1 : 0,
-        ts,
-        ts,
+        resolvedLastSynced,
+        resolvedUpdatedAt,
         existing.local_id,
       ]
     );
@@ -731,8 +885,8 @@ export async function saveDocLocally(
         yjsState,
         seriesId,
         status,
-        nextSyncedHash ? ts : null,
-        ts,
+        nextSyncedHash ? resolvedLastSynced : null,
+        resolvedUpdatedAt,
         isDirtyInt,
         uuid,
         slug,

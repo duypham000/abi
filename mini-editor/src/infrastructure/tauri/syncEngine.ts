@@ -19,6 +19,7 @@ import {
   normalizeDocStatus,
 } from "./docCacheService";
 import { computeDocRemoteHashSync } from "@/core/utils/contentHash";
+import { clearTombstones } from "./tombstoneService";
 import { getAccessToken } from "./authBridge";
 import { getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
@@ -54,7 +55,14 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
   const localDoc = await getDocFromSqlite(item.backend_id ?? item.local_id);
 
   if (item.op === "delete") {
-    const targetId = localDoc?.backendUuid || localDoc?.slug || item.local_id || String(item.backend_id ?? "");
+    const targetId =
+      rawPayload.remoteId ||
+      rawPayload.backendUuid ||
+      rawPayload.slug ||
+      localDoc?.backendUuid ||
+      localDoc?.slug ||
+      item.local_id ||
+      String(item.backend_id ?? "");
     if (!targetId) return;
     const res = await authFetch(`/docs/${targetId}`, {
       method: "DELETE",
@@ -62,6 +70,13 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
     if (!res.ok && res.status !== 404) {
       throw new Error(`delete doc ${targetId} failed: ${res.status}`);
     }
+    await clearTombstones("doc", [
+      item.backend_id,
+      item.local_id,
+      rawPayload.remoteId,
+      rawPayload.backendUuid,
+      rawPayload.slug,
+    ]);
     return;
   }
 
