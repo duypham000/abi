@@ -123,7 +123,9 @@ export function useWorkspaceBlockNoteEditor({
       } catch (e) {
         console.warn("[BlockNoteCollabInit] failed to seed initial content:", e);
       } finally {
-        isSeedingRef.current = false;
+        queueMicrotask(() => {
+          isSeedingRef.current = false;
+        });
       }
     } else if (xmlFragment.length > 0) {
       seededRef.current = true;

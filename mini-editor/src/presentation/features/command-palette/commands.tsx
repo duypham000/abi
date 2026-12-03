@@ -69,10 +69,9 @@ const SETTINGS_SECTIONS: { section: string; label: string; icon: ReactNode }[] =
 
 async function createNewDoc(ctx: CommandContext) {
   try {
-    const { store } = await import("@/presentation/store");
     const { docsApi } = await import("@/infrastructure/api/docsApi");
     const { addRecent } = await import("@/presentation/features/docs/utils/recentDocs");
-    const doc = await store
+    const doc = await ctx
       .dispatch(
         docsApi.endpoints.createDoc.initiate({
           title: "Untitled",
@@ -83,8 +82,10 @@ async function createNewDoc(ctx: CommandContext) {
         })
       )
       .unwrap();
-    addRecent({ id: doc.id, title: doc.title || "Untitled" });
-    ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
+    if (doc?.id) {
+      addRecent({ id: doc.id, title: doc.title || "Untitled" });
+      ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
+    }
   } catch (err) {
     console.error("[Command Palette New Doc] failed:", err);
   }

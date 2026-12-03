@@ -23,6 +23,8 @@ import {
   normalizeDocStatus,
   deduplicateLocalDocs,
   saveDocLocally,
+  getDocEpoch,
+  bumpDocEpoch,
 } from "@/infrastructure/tauri/docCacheService";
 
 function extractRemoteSyncError(err: unknown): { message: string; isNetwork: boolean } {
@@ -90,6 +92,9 @@ export const docsApi = baseApi.injectEndpoints({
         if (isTauri()) {
           try {
             const data = await listDocsFromSqlite(args || undefined);
+            const listStartEpochs = new Map<number, number>(
+              data.items.map((d) => [d.id, getDocEpoch(d.id)])
+            );
             const syncRemote = async () => {
               try {
                 const token = await getAccessToken();
@@ -103,7 +108,12 @@ export const docsApi = baseApi.injectEndpoints({
                     const items = (res.data as PageResult<DocDto>).items;
                     if (Array.isArray(items) && items.length > 0) {
                       for (const item of items) {
-                        await cacheDoc(normalizeRemoteDoc(item));
+                        const normalized = normalizeRemoteDoc(item);
+                        const startEp = listStartEpochs.get(normalized.id);
+                        if (startEp !== undefined && getDocEpoch(normalized.id) !== startEp) {
+                          continue;
+                        }
+                        await cacheDoc(normalized);
                       }
                       const fresh = await listDocsFromSqlite(args || undefined);
                       api.dispatch(docsApi.util.upsertQueryData("listDocs", args, fresh));
@@ -176,15 +186,25 @@ export const docsApi = baseApi.injectEndpoints({
               }
 
               const remoteUuid = local.backendUuid;
+              const startEpoch = getDocEpoch(id);
               const syncSingle = async () => {
                 try {
                   const res = await fetchWithBaseQuery(`/docs/${remoteUuid}`);
+                  if (getDocEpoch(id) !== startEpoch) {
+                    return;
+                  }
                   if (res.data) {
                     const preSnap = await getDocSyncSnapshot(id);
+                    if (getDocEpoch(id) !== startEpoch) {
+                      return;
+                    }
                     const canOverwriteLocal = !preSnap || !preSnap.hasUnsyncedRemoteChanges;
                     const linked = await linkRemoteDocToLocal(id, res.data as Record<string, unknown>, {
                       force: canOverwriteLocal,
                     });
+                    if (getDocEpoch(id) !== startEpoch) {
+                      return;
+                    }
                     const snap = await getDocSyncSnapshot(id);
                     const nextDoc = snap?.doc ?? linked ?? local;
                     api.dispatch(
@@ -194,6 +214,9 @@ export const docsApi = baseApi.injectEndpoints({
                       })
                     );
                   } else if (res.error && (res.error as { status?: number }).status === 404) {
+                    if (getDocEpoch(id) !== startEpoch) {
+                      return;
+                    }
                     await clearBackendUuid(id);
                     api.dispatch(
                       docsApi.util.upsertQueryData("getDocById", id, {
@@ -204,6 +227,9 @@ export const docsApi = baseApi.injectEndpoints({
                       })
                     );
                   } else {
+                    if (getDocEpoch(id) !== startEpoch) {
+                      return;
+                    }
                     api.dispatch(
                       docsApi.util.upsertQueryData("getDocById", id, {
                         ...local,
@@ -212,6 +238,9 @@ export const docsApi = baseApi.injectEndpoints({
                     );
                   }
                 } catch {
+                  if (getDocEpoch(id) !== startEpoch) {
+                    return;
+                  }
                   api.dispatch(
                     docsApi.util.upsertQueryData("getDocById", id, {
                       ...local,
@@ -233,7 +262,7 @@ export const docsApi = baseApi.injectEndpoints({
         if (result.data) {
           const normalized = normalizeRemoteDoc(result.data);
           if (isTauri()) {
-            await cacheDoc(result.data as DocDto);
+            await cacheDoc(normalized);
           }
           return { data: normalized };
         }
@@ -243,7 +272,7 @@ export const docsApi = baseApi.injectEndpoints({
     }),
 
     createDoc: builder.mutation<DocDto, DocRequest>({
-      queryFn: async (body, _api, _extraOptions, fetchWithBaseQuery) => {
+      queryFn: async (body, api, _extraOptions, fetchWithBaseQuery) => {
         let localDoc: DocDto | null = null;
         if (isTauri()) {
           try {
@@ -253,9 +282,9 @@ export const docsApi = baseApi.injectEndpoints({
           }
         }
 
-        const stableClientId = localDoc?.id ?? Date.now();
-        const stableSlug = localDoc?.slug || body.slug || `doc-${stableClientId}`;
-        const goPayload = toGoDocPayload({ ...body, slug: stableSlug }, stableClientId);
+        const fallbackNumericId = localDoc?.id ?? Date.now();
+        const stableSlug = body.slug || `doc-${fallbackNumericId}`;
+        const goPayload = toGoDocPayload({ ...body, slug: stableSlug }, fallbackNumericId);
         try {
           const token = await getAccessToken();
           if (token && token !== "local-standalone-token") {
@@ -263,9 +292,22 @@ export const docsApi = baseApi.injectEndpoints({
             if (result.data) {
               if (isTauri() && localDoc) {
                 const linked = await linkRemoteDocToLocal(localDoc.id, result.data as Record<string, unknown>, { force: true });
-                return { data: { ...(linked ?? normalizeRemoteDoc(result.data)), remoteStatus: "online" } };
+                const finalDoc: DocDto = { ...(linked ?? normalizeRemoteDoc(result.data)), slug: linked?.slug ?? stableSlug, remoteStatus: "online" };
+                api.dispatch(docsApi.util.upsertQueryData("getDocById", finalDoc.id, finalDoc));
+                return { data: finalDoc };
               }
-              return { data: normalizeRemoteDoc(result.data) };
+              const normalized = normalizeRemoteDoc(result.data);
+              const finalDoc: DocDto = {
+                ...normalized,
+                seriesId: body.seriesId ?? normalized.seriesId ?? null,
+                metadata: body.metadata ?? normalized.metadata ?? null,
+                remoteStatus: "online",
+              };
+              if (isTauri()) {
+                await cacheDoc(finalDoc, { force: true });
+              }
+              api.dispatch(docsApi.util.upsertQueryData("getDocById", finalDoc.id, finalDoc));
+              return { data: finalDoc };
             }
           }
         } catch {
@@ -278,22 +320,29 @@ export const docsApi = baseApi.injectEndpoints({
               entityType: "doc",
               op: "create",
               localId: `doc-${localDoc.id}`,
+              backendId: localDoc.id,
               payload: { ...body, slug: stableSlug },
             });
           }
-          return { data: { ...localDoc, slug: stableSlug, remoteStatus: "local-only" } };
+          const localOnlyDoc: DocDto = { ...localDoc, slug: stableSlug, remoteStatus: "local-only" };
+          api.dispatch(docsApi.util.upsertQueryData("getDocById", localDoc.id, localOnlyDoc));
+          return { data: localOnlyDoc };
         }
 
         const result = await fetchWithBaseQuery({ url: "/docs", method: "POST", body: goPayload });
-        return result.data
-          ? { data: normalizeRemoteDoc(result.data) }
-          : { error: result.error as any };
+        if (result.data) {
+          const finalDoc = normalizeRemoteDoc(result.data);
+          api.dispatch(docsApi.util.upsertQueryData("getDocById", finalDoc.id, finalDoc));
+          return { data: finalDoc };
+        }
+        return { error: result.error as any };
       },
       invalidatesTags: ["Doc"],
     }),
 
     updateDoc: builder.mutation<DocDto, { id: number; body: DocRequest }>({
       queryFn: async ({ id, body }, api, _extraOptions, fetchWithBaseQuery) => {
+        bumpDocEpoch(id);
         let localDoc: DocDto | null = null;
         if (isTauri()) {
           try {
@@ -327,9 +376,9 @@ export const docsApi = baseApi.injectEndpoints({
               if (result.data) {
                 const linked = isTauri()
                   ? await linkRemoteDocToLocal(id, result.data as Record<string, unknown>, {
-                      force: true,
-                      confirmedRemoteHash: sentRemoteHash,
-                    })
+                    force: true,
+                    confirmedRemoteHash: sentRemoteHash,
+                  })
                   : null;
                 const finalDoc: DocDto = {
                   ...(linked ?? normalizeRemoteDoc(result.data)),
@@ -341,7 +390,7 @@ export const docsApi = baseApi.injectEndpoints({
                 return { data: finalDoc };
               }
               const errStatus = (result.error as { status?: number } | undefined)?.status;
-              if (errStatus === 404 || errStatus === 500) {
+              if (errStatus === 404) {
                 shouldCreateRemote = true;
               } else {
                 const extracted = extractRemoteSyncError(result.error);
@@ -360,9 +409,9 @@ export const docsApi = baseApi.injectEndpoints({
               if (createRes.data) {
                 const linked = isTauri()
                   ? await linkRemoteDocToLocal(id, createRes.data as Record<string, unknown>, {
-                      force: true,
-                      confirmedRemoteHash: sentRemoteHash,
-                    })
+                    force: true,
+                    confirmedRemoteHash: sentRemoteHash,
+                  })
                   : null;
                 const finalDoc: DocDto = {
                   ...(linked ?? normalizeRemoteDoc(createRes.data)),
@@ -588,7 +637,7 @@ export const docsApi = baseApi.injectEndpoints({
           if (isTauri() && data) {
             const slugMatch = arg.gitSlug.match(/^doc-(\d+)$/);
             const numId = slugMatch ? Number(slugMatch[1]) : parseOrHashId(arg.gitSlug, "doc-");
-            await linkRemoteDocToLocal(numId, data as unknown as Record<string, unknown>, { force: true });
+            await linkRemoteDocToLocal(numId, data as unknown as Record<string, unknown>);
           }
         } catch {
           // non-fatal

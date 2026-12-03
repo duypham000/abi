@@ -159,6 +159,10 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
         lastSync: null,
         status: 0,
       }).unwrap();
+      if (!doc?.id) {
+        message.error("Không thể mở tài liệu mới tạo");
+        return;
+      }
       addRecent({ id: doc.id, title: doc.title || "Untitled" });
       if (panelMode) {
         openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });

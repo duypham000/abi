@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import "katex/dist/katex.min.css";
 import { ProtectedRoute } from "@/presentation/components/ProtectedRoute";
 import { WorkspaceShell } from "@/presentation/layout/WorkspaceShell";
+import DocEditorPage from "@/presentation/features/docs/pages/DocEditorPage";
 import DocPopupPage from "@/presentation/features/docs/pages/DocPopupPage";
 import PanelPopupPage from "@/presentation/features/panels/pages/PanelPopupPage/PanelPopupPage";
 import SettingsPage from "@/presentation/features/settings/pages/SettingsPage/SettingsPage";
@@ -24,6 +25,7 @@ function App() {
     <BrowserRouter>
       <Routes>
         <Route element={<ProtectedRoute />}>
+          <Route path="/docs/:id" element={<DocEditorPage />} />
           <Route path="/doc-popup/:id" element={<DocPopupPage />} />
           <Route path="/panel-popup/:panelType" element={<PanelPopupPage />} />
           <Route path="/settings" element={<SettingsPage />}>

@@ -12,6 +12,7 @@ import type { AppDispatch } from "@/presentation/store";
 import type { DocDto, DocMetadata, DocRequest } from "@/core/interfaces/docs";
 import { serializeDocMetadata } from "@/core/interfaces/docs";
 import {
+  canonicalizeDocContent,
   computeDocLocalHashSync,
   computeDocRemoteHashSync,
   normalizeDocStatusValue,
@@ -36,6 +37,7 @@ export interface UseDocEditorOptions {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   editorRef?: React.MutableRefObject<any>;
   autoSave?: boolean;
+  isCollabActive?: boolean;
 }
 
 export interface DocEditableSnapshot {
@@ -110,6 +112,10 @@ export function useDocEditor(
 ) {
   const editorRef = isOptionsObj(optionsOrRef) ? optionsOrRef.editorRef : optionsOrRef;
   const autoSave = isOptionsObj(optionsOrRef) ? (optionsOrRef.autoSave ?? true) : true;
+  const isCollabActive = isOptionsObj(optionsOrRef) ? Boolean(optionsOrRef.isCollabActive) : false;
+  const isCollabActiveRef = useRef(isCollabActive);
+  isCollabActiveRef.current = isCollabActive;
+  const suppressOnChangeRef = useRef(false);
 
   const dispatch = useDispatch<AppDispatch>();
   const isOnline = useSelector(selectIsOnline);
@@ -340,16 +346,18 @@ export function useDocEditor(
         clearTimeout(justSavedTimerRef.current);
         justSavedTimerRef.current = null;
       }
-      // Best-effort local persistence on unmount/switch if autoSave is active
+      // Best-effort persistence on unmount/switch if autoSave is active and user edited
       if (
-        isTauri() &&
         autoSaveRef.current &&
+        userEditedRef.current &&
         editorSnapshotRef.current &&
         editorLocalHashRef.current &&
         editorLocalHashRef.current !== localSavedHashRef.current
       ) {
         const snapToFlush = editorSnapshotRef.current;
-        void saveDocLocally(id, snapToFlush, { preserveSyncedHash: true });
+        if (isTauri()) {
+          void saveDocLocally(id, snapToFlush, { preserveSyncedHash: true });
+        }
       }
       dispatch(clearDocSaveState(id));
     };
@@ -395,15 +403,31 @@ export function useDocEditor(
             editorSnapshotRef.current = snapshotFromDoc(snap.doc);
             setLivePatch(null);
             setEditorHashes(snap.localHash, snap.remoteHash);
-            // If backendData just arrived with fresh content and editor is mounted, sync blocks if different
+            // If backendData just arrived with fresh content in solo mode and editor is mounted, sync blocks only if canonical content differs
             const ed = editorRef?.current;
-            if (ed && backendData && !error && backendData.remoteStatus === "online" && snap.doc.content) {
+            if (
+              ed &&
+              !isCollabActiveRef.current &&
+              backendData &&
+              !error &&
+              backendData.remoteStatus === "online" &&
+              !snap.hasUnsyncedRemoteChanges &&
+              snap.doc.content
+            ) {
               try {
-                const currentJson = JSON.stringify(ed.document);
-                if (currentJson !== snap.doc.content) {
+                const currentCanonical = canonicalizeDocContent(JSON.stringify(ed.document));
+                const nextCanonical = canonicalizeDocContent(snap.doc.content);
+                if (currentCanonical !== nextCanonical) {
                   const parsed = JSON.parse(snap.doc.content);
                   if (Array.isArray(parsed) && parsed.length > 0) {
-                    ed.replaceBlocks(ed.document, parsed);
+                    suppressOnChangeRef.current = true;
+                    try {
+                      ed.replaceBlocks(ed.document, parsed);
+                    } finally {
+                      queueMicrotask(() => {
+                        suppressOnChangeRef.current = false;
+                      });
+                    }
                   }
                 }
               } catch {
@@ -746,6 +770,7 @@ export function useDocEditor(
       editorSnapshotRef.current = next;
       setLivePatch((prev) => ({ ...(prev ?? {}), ...patch }));
 
+      const prevEditorLocalHash = editorLocalHashRef.current;
       const nextLocalHash = computeDocLocalHashSync(next);
       const nextRemoteHash = computeDocRemoteHashSync(next);
       setEditorHashes(nextLocalHash, nextRemoteHash);
@@ -754,7 +779,7 @@ export function useDocEditor(
         // Remote Yjs sync update: persist silently only when there are no pending local manual edits
         const wasLocalClean =
           localSavedHashRef.current !== null &&
-          editorLocalHashRef.current === localSavedHashRef.current;
+          prevEditorLocalHash === localSavedHashRef.current;
         if (isTauri() && wasLocalClean && nextLocalHash !== localSavedHashRef.current) {
           void saveDocLocally(id, next, { preserveSyncedHash: true }).then(() => {
             if (activeDocIdRef.current === id) {
@@ -778,15 +803,14 @@ export function useDocEditor(
 
       if (isTauri()) {
         if (localTimerRef.current) clearTimeout(localTimerRef.current);
-      localTimerRef.current = setTimeout(() => {
-        localTimerRef.current = null;
-        void saveLocalNow();
-      }, localDelay);
+        localTimerRef.current = setTimeout(() => {
+          localTimerRef.current = null;
+          void saveLocalNow();
+        }, localDelay);
       }
 
-      // Only auto-push published docs to backend on Tauri; drafts stay safe in SQLite until Ctrl+S
+      // Auto-sync both DRAFT and PUBLISHED docs to backend when online so server & local never diverge
       if (
-        (!isTauri() || next.status === 1) &&
         isOnlineRef.current &&
         (!hasRemoteIdentityRef.current || nextRemoteHash !== remoteSyncedHashRef.current)
       ) {
@@ -818,64 +842,69 @@ export function useDocEditor(
     ) {
       void saveLocalNow();
     }
-    const snap = getLatestSnapshot();
     if (
-      snap?.status === 1 &&
       isOnlineRef.current &&
       editorRemoteHashRef.current &&
       (!hasRemoteIdentityRef.current || editorRemoteHashRef.current !== remoteSyncedHashRef.current)
     ) {
       void saveRemoteNow({ explicit: false });
     }
-  }, [autoSave, skip, saveLocalNow, saveRemoteNow, getLatestSnapshot]);
+  }, [autoSave, skip, saveLocalNow, saveRemoteNow]);
 
   // Explicit save (Ctrl+S / Save button / Publish)
   const triggerSave = useCallback(async () => {
     if (skip) return;
     clearDebounceTimers();
 
-    // Flush draft excalidraw blocks → create real canvases and sync editor state
+    // Sync live editor blocks & flush draft excalidraw blocks before saving
     const editorInstance = editorRef?.current;
     if (editorInstance) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const rawBlocks: any[] = editorInstance.document;
         const { updatedBlocks, createdCount, flushedMap } = await flushDraftCanvases(rawBlocks);
+        const base =
+          editorSnapshotRef.current ?? (docRef.current ? snapshotFromDoc(docRef.current) : null);
+        if (base && Array.isArray(updatedBlocks)) {
+          const updated: DocEditableSnapshot = {
+            ...base,
+            content: JSON.stringify(updatedBlocks),
+            plainText: extractBlocksPlainText(updatedBlocks),
+          };
+          editorSnapshotRef.current = updated;
+          setLivePatch((prev) => ({
+            ...(prev ?? {}),
+            content: updated.content,
+            plainText: updated.plainText,
+          }));
+          setEditorHashes(computeDocLocalHashSync(updated), computeDocRemoteHashSync(updated));
+        }
         if (createdCount > 0) {
-          const base =
-            editorSnapshotRef.current ?? (docRef.current ? snapshotFromDoc(docRef.current) : null);
-          if (base) {
-            const updated: DocEditableSnapshot = {
-              ...base,
-              content: JSON.stringify(updatedBlocks),
-              plainText: extractBlocksPlainText(updatedBlocks),
-            };
-            editorSnapshotRef.current = updated;
-            setLivePatch((prev) => ({
-              ...(prev ?? {}),
-              content: updated.content,
-              plainText: updated.plainText,
-            }));
-            setEditorHashes(computeDocLocalHashSync(updated), computeDocRemoteHashSync(updated));
-          }
-          let updatedIndividually = false;
-          const entries = Object.entries(flushedMap);
-          if (entries.length > 0 && typeof editorInstance.updateBlock === "function") {
-            try {
-              for (const [blockId, entry] of entries) {
-                editorInstance.updateBlock(blockId, { props: entry.props });
+          suppressOnChangeRef.current = true;
+          try {
+            let updatedIndividually = false;
+            const entries = Object.entries(flushedMap);
+            if (entries.length > 0 && typeof editorInstance.updateBlock === "function") {
+              try {
+                for (const [blockId, entry] of entries) {
+                  editorInstance.updateBlock(blockId, { props: entry.props });
+                }
+                updatedIndividually = true;
+              } catch {
+                updatedIndividually = false;
               }
-              updatedIndividually = true;
-            } catch {
-              updatedIndividually = false;
             }
-          }
-          if (!updatedIndividually) {
-            try {
-              editorInstance.replaceBlocks(editorInstance.document, updatedBlocks);
-            } catch {
-              // replaceBlocks may fail in collab mode; snapshot ref update is sufficient
+            if (!updatedIndividually) {
+              try {
+                editorInstance.replaceBlocks(editorInstance.document, updatedBlocks);
+              } catch {
+                // replaceBlocks may fail in collab mode; snapshot ref update is sufficient
+              }
             }
+          } finally {
+            queueMicrotask(() => {
+              suppressOnChangeRef.current = false;
+            });
           }
         }
       } catch (e) {
@@ -886,10 +915,73 @@ export function useDocEditor(
     await saveRemoteNow({ explicit: true });
   }, [skip, clearDebounceTimers, editorRef, setEditorHashes, saveRemoteNow]);
 
+  const applyExternalSyncedDoc = useCallback(
+    (syncedDoc: DocDto) => {
+      if (skip) return;
+      clearDebounceTimers();
+      const snap = snapshotFromDoc(syncedDoc);
+      const lHash = computeDocLocalHashSync(snap);
+      const rHash = computeDocRemoteHashSync(snap);
+
+      userEditedRef.current = false;
+      editorSnapshotRef.current = snap;
+      setEditorHashes(lHash, rHash);
+      setLocalSavedHashSynced(lHash);
+      const isOnlineSynced = syncedDoc.remoteStatus !== "local-only" && syncedDoc.remoteStatus !== "pending";
+      setHasRemoteIdentitySynced(Boolean(syncedDoc.backendUuid || isOnlineSynced));
+      setRemoteSyncedHashSynced(isOnlineSynced ? rHash : null);
+      setUnsyncedLocalDoc(undefined);
+      setLastError(null);
+      if (syncedDoc.lastSync) {
+        setLastSyncedRemoteAt(syncedDoc.lastSync);
+      }
+
+      const ed = editorRef?.current;
+      if (ed && syncedDoc.content) {
+        try {
+          const parsed = JSON.parse(syncedDoc.content);
+          if (Array.isArray(parsed)) {
+            suppressOnChangeRef.current = true;
+            try {
+              ed.replaceBlocks(
+                ed.document,
+                parsed.length > 0 ? parsed : [{ type: "paragraph" }]
+              );
+            } finally {
+              queueMicrotask(() => {
+                suppressOnChangeRef.current = false;
+              });
+            }
+          }
+        } catch {
+          // ignore parse errors
+        }
+      }
+      if (syncedDoc.title) {
+        dispatch(setPageTitle(syncedDoc.title));
+      }
+    },
+    [
+      skip,
+      clearDebounceTimers,
+      setEditorHashes,
+      setLocalSavedHashSynced,
+      setHasRemoteIdentitySynced,
+      setRemoteSyncedHashSynced,
+      editorRef,
+      dispatch,
+    ]
+  );
+
+  const setCollabActive = useCallback((active: boolean) => {
+    isCollabActiveRef.current = active;
+  }, []);
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handleBlocksChange = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (blocks: any[], meta?: BlockNoteChangeMeta) => {
+      if (suppressOnChangeRef.current) return;
       applySnapshotPatch(
         {
           content: JSON.stringify(blocks),
@@ -1001,6 +1093,8 @@ export function useDocEditor(
       triggerSave: noop,
       runWithSaveStatus: noop as typeof runWithSaveStatus,
       getLatestSnapshot: () => null,
+      applyExternalSyncedDoc: noop as (doc: DocDto) => void,
+      setCollabActive: noop as (active: boolean) => void,
     };
   }
 
@@ -1030,5 +1124,7 @@ export function useDocEditor(
     triggerSave,
     runWithSaveStatus,
     getLatestSnapshot,
+    applyExternalSyncedDoc,
+    setCollabActive,
   };
 }

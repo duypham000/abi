@@ -44,6 +44,17 @@ export interface SaveDocLocallyOptions {
 }
 
 let _docSchemaInit: Promise<void> | null = null;
+const _docMutationEpoch = new Map<number, number>();
+
+export function getDocEpoch(id: number): number {
+  return _docMutationEpoch.get(id) ?? 0;
+}
+
+export function bumpDocEpoch(id: number): number {
+  const next = (_docMutationEpoch.get(id) ?? 0) + 1;
+  _docMutationEpoch.set(id, next);
+  return next;
+}
 
 async function ensureDocSchema() {
   const db = await getDb();
@@ -103,6 +114,7 @@ function rowToDocDto(r: LocalDoc): DocDto {
     slug: r.slug ?? null,
     localHash: r.content_hash ?? null,
     syncedHash: r.synced_hash ?? null,
+    updatedAt: r.updated_at ?? null,
   };
 }
 
@@ -331,8 +343,18 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
   let nextId = Date.now();
   if (db) {
     const res = await db.select("SELECT MAX(COALESCE(backend_id, 0)) as max_id FROM docs");
-    if (res && res[0] && typeof res[0].max_id === "number" && res[0].max_id > 0) {
-      nextId = res[0].max_id + 1;
+    const maxId = res && res[0] && typeof res[0].max_id === "number" ? res[0].max_id : 0;
+    if (maxId >= nextId) {
+      nextId = maxId + 1;
+    }
+    for (let i = 0; i < 50; i++) {
+      const candidateLocalId = `doc-${nextId}`;
+      const dup: { local_id: string }[] = await db.select(
+        "SELECT local_id FROM docs WHERE local_id = ? OR backend_id = ? LIMIT 1",
+        [candidateLocalId, nextId]
+      );
+      if (!dup || dup.length === 0) break;
+      nextId += 1;
     }
   }
   const localId = `doc-${nextId}`;
@@ -353,6 +375,8 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
     );
   }
 
+  bumpDocEpoch(nextId);
+
   return {
     id: nextId,
     title,
@@ -371,6 +395,7 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
 }
 
 export async function updateDocInSqlite(id: number, req: DocRequest): Promise<DocDto> {
+  bumpDocEpoch(id);
   const db = await docDb();
   const ts = now();
   const normalizedStatus =
@@ -450,10 +475,13 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
 }
 
 export async function deleteDocFromSqlite(id: number | string): Promise<void> {
+  const numId = extractNumericDocId(id);
+  if (numId) bumpDocEpoch(numId);
   const db = await docDb();
   if (!db) return;
   const row = await findLocalDocRow(db, id);
   if (row) {
+    if (row.backend_id) bumpDocEpoch(row.backend_id);
     await db.execute("DELETE FROM docs WHERE local_id = ?", [row.local_id]);
   }
 }
@@ -502,19 +530,21 @@ export async function cacheDoc(doc: DocDto, opts?: { force?: boolean }): Promise
   }
 
   const targetKey = existing?.backend_id ?? resolvedId;
+  const fieldsToSave: Parameters<typeof saveDocLocally>[1] = {
+    title: doc.title,
+    content: doc.content,
+    status: doc.status,
+    backendUuid: uuid,
+    slug,
+  };
+  if (doc.metadata !== undefined && doc.metadata !== null) fieldsToSave.metadata = doc.metadata;
+  if (doc.plainText !== undefined && doc.plainText !== null) fieldsToSave.plainText = doc.plainText;
+  if (doc.yjsState !== undefined && doc.yjsState !== null) fieldsToSave.yjsState = doc.yjsState;
+  if (doc.seriesId !== undefined && doc.seriesId !== null) fieldsToSave.seriesId = doc.seriesId;
+
   await saveDocLocally(
     targetKey,
-    {
-      title: doc.title,
-      content: doc.content,
-      metadata: doc.metadata,
-      plainText: doc.plainText,
-      status: doc.status,
-      yjsState: doc.yjsState,
-      seriesId: doc.seriesId,
-      backendUuid: uuid,
-      slug,
-    },
+    fieldsToSave,
     { markRemoteSynced: Boolean(uuid || opts?.force), isDirty: false }
   );
 }
@@ -583,6 +613,7 @@ export async function saveDocLocally(
   const ts = now();
   const strId = String(backendId);
   const numId = typeof backendId === "number" ? backendId : Number(backendId);
+  if (!isNaN(numId) && numId > 0) bumpDocEpoch(numId);
   const uuid = fields.backendUuid ?? (typeof backendId === "string" && backendId.length > 10 ? backendId : null);
   const slug = fields.slug ?? null;
   const normalizedStatus =
@@ -713,6 +744,8 @@ export async function saveDocLocally(
 }
 
 export async function clearBackendUuid(id: number | string): Promise<void> {
+  const numId = extractNumericDocId(id);
+  if (numId) bumpDocEpoch(numId);
   const db = await docDb();
   if (!db) return;
   const row = await findLocalDocRow(db, id);
@@ -725,7 +758,7 @@ export async function clearBackendUuid(id: number | string): Promise<void> {
 }
 
 export async function linkRemoteDocToLocal(
-  localId: number,
+  localId: number | string,
   remoteDoc: Record<string, unknown>,
   opts?: { force?: boolean; confirmedRemoteHash?: string | null }
 ): Promise<DocDto | null> {
@@ -740,6 +773,7 @@ export async function linkRemoteDocToLocal(
   const title = typeof remoteDoc.title === "string" ? remoteDoc.title : undefined;
   const content = typeof remoteDoc.content === "string" ? remoteDoc.content : undefined;
   const status = normalizeDocStatus(remoteDoc.status);
+  const localNumId = extractNumericDocId(localId);
 
   let existing = await findLocalDocRow(db, localId, slug);
 
@@ -759,24 +793,26 @@ export async function linkRemoteDocToLocal(
     const ts = now();
     const mergedTitle = opts?.confirmedRemoteHash ? existing.title : (title ?? existing.title);
     const mergedContent = opts?.confirmedRemoteHash ? existing.content : (content ?? existing.content);
+    const mergedStatus = opts?.confirmedRemoteHash ? normalizeDocStatus(existing.status) : status;
     const resolvedUuid = remoteUuid ?? existing.backend_uuid ?? null;
     const localHash = computeDocLocalHashSync({
       title: mergedTitle,
       content: mergedContent,
       metadata: existing.metadata,
       seriesId: existing.series_id ?? null,
-      status,
+      status: mergedStatus,
     });
     const remoteHash = computeDocRemoteHashSync({
       title: mergedTitle,
       content: mergedContent,
-      status,
+      status: mergedStatus,
     });
     const nextSyncedHash = resolvedUuid ? (opts?.confirmedRemoteHash ?? remoteHash) : null;
     const nextDirty = !resolvedUuid || remoteHash !== nextSyncedHash ? 1 : 0;
 
     await db.execute(
       `UPDATE docs SET
+         backend_id = COALESCE(backend_id, ?),
          backend_uuid = COALESCE(?, backend_uuid),
          slug = COALESCE(?, slug),
          title = ?,
@@ -789,11 +825,12 @@ export async function linkRemoteDocToLocal(
          synced_hash = ?
        WHERE local_id = ?`,
       [
+        localNumId,
         remoteUuid,
         slug,
         mergedTitle,
         mergedContent,
-        status,
+        mergedStatus,
         nextDirty,
         ts,
         ts,
@@ -802,19 +839,23 @@ export async function linkRemoteDocToLocal(
         existing.local_id,
       ]
     );
+    if (resolvedUuid) {
+      await db.execute(`DELETE FROM docs WHERE backend_uuid = ? AND local_id != ?`, [resolvedUuid, existing.local_id]);
+    }
     const updated = await findLocalDocRow(db, existing.local_id);
     return updated ? rowToDocDto(updated) : null;
   }
 
+  const targetKey = localNumId ?? (remoteUuid ?? localId);
   await saveDocLocally(
-    remoteUuid ?? localId,
+    targetKey,
     { title, content, status, backendUuid: remoteUuid, slug },
     {
       markRemoteSynced: Boolean(remoteUuid),
       confirmedRemoteHash: opts?.confirmedRemoteHash ?? null,
     }
   );
-  return getDocFromSqlite(remoteUuid ?? localId);
+  return getDocFromSqlite(targetKey);
 }
 
 export async function markRemoteSynced(
@@ -822,6 +863,8 @@ export async function markRemoteSynced(
   confirmedRemoteHash: string,
   backendUuid?: string | null
 ): Promise<void> {
+  const numId = extractNumericDocId(backendId);
+  if (numId) bumpDocEpoch(numId);
   const db = await docDb();
   if (!db) return;
   const row = await findLocalDocRow(db, backendId);

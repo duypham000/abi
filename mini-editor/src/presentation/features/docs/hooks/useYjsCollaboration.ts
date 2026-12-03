@@ -87,15 +87,22 @@ export function useYjsCollaboration(
   const [collaborators, setCollaborators] = useState<CollaboratorUser[]>([]);
   const [providerState, setProviderState] = useState<{ ydoc: Y.Doc; provider: WebsocketProvider } | null>(null);
 
-  const skip = !enabled || isInvalidDocId(docId) || !isOnline;
+  const providerRef = useRef<{ ydoc: Y.Doc; provider: WebsocketProvider } | null>(null);
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
+
+  const canAttempt = enabled && !isInvalidDocId(docId);
   const attemptKey = `${docId}|${user?.userId ?? ""}`;
   const [resolvedKey, setResolvedKey] = useState<string | null>(null);
+  const skip = !canAttempt || (!isOnline && !providerState);
   const isResolved = skip || resolvedKey === attemptKey;
 
-  const providerRef = useRef<{ ydoc: Y.Doc; provider: WebsocketProvider } | null>(null);
-
   useEffect(() => {
-    if (skip) {
+    if (!canAttempt) {
+      return;
+    }
+    if (!isOnlineRef.current && !providerRef.current) {
+      setResolvedKey(attemptKey);
       return;
     }
 
@@ -104,6 +111,8 @@ export function useYjsCollaboration(
     let provider: WebsocketProvider | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let syncFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOutToSolo = false;
+    let activated = false;
     let refreshing = false;
 
     const fetchToken = () =>
@@ -183,7 +192,8 @@ export function useYjsCollaboration(
       };
 
       const activateCollab = () => {
-        if (cancelled || !ydoc || !provider) return;
+        if (cancelled || !ydoc || !provider || timedOutToSolo) return;
+        activated = true;
         setProviderState({ ydoc, provider });
         markResolved();
       };
@@ -191,10 +201,21 @@ export function useYjsCollaboration(
       provider.on("sync", (isSynced: boolean) => {
         if (isSynced) activateCollab();
       });
+      provider.on("connection-error", () => {
+        if (!activated) {
+          timedOutToSolo = true;
+          markResolved();
+        }
+      });
       if (provider.synced) activateCollab();
 
-      // Safety net for isResolved status when running in background
-      syncFallbackTimer = setTimeout(markResolved, 4000);
+      // Safety net for isResolved status so offline/unreachable Yjs server falls back to solo promptly
+      syncFallbackTimer = setTimeout(() => {
+        if (!provider?.synced) {
+          timedOutToSolo = true;
+        }
+        markResolved();
+      }, 1500);
 
       provider.on("connection-close", () => {
         refresh();
@@ -228,7 +249,7 @@ export function useYjsCollaboration(
       setCollaborators([]);
       setResolvedKey(null);
     };
-  }, [docId, user?.userId, dispatch, enabled, skip, attemptKey]);
+  }, [docId, user?.userId, dispatch, canAttempt, attemptKey]);
 
   const currentUser = useMemo<CollaboratorUser | null>(() => {
     if (!user) return null;

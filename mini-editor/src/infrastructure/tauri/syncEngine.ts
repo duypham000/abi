@@ -11,11 +11,14 @@ import {
   listQueue,
   dequeue,
   bumpAttempt,
-  remapLocalId,
   type OutboxItem,
 } from "./outboxService";
-import { linkRemoteDocToLocal } from "./docCacheService";
-import { parseOrHashId } from "@/core/utils/idUtils";
+import {
+  getDocFromSqlite,
+  linkRemoteDocToLocal,
+  normalizeDocStatus,
+} from "./docCacheService";
+import { computeDocRemoteHashSync } from "@/core/utils/contentHash";
 import { getAccessToken } from "./authBridge";
 import { getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
@@ -48,18 +51,45 @@ async function authFetch(
 
 async function syncDocItem(item: OutboxItem): Promise<void> {
   const rawPayload = item.payload_json ? JSON.parse(item.payload_json) : {};
-  const statusVal =
-    rawPayload.status === 1 ||
-    rawPayload.status === "1" ||
-    (typeof rawPayload.status === "string" && rawPayload.status.toUpperCase() === "PUBLISHED")
-      ? "PUBLISHED"
-      : "DRAFT";
+  const localDoc = await getDocFromSqlite(item.backend_id ?? item.local_id);
+
+  if (item.op === "delete") {
+    const targetId = localDoc?.backendUuid || localDoc?.slug || item.local_id || String(item.backend_id ?? "");
+    if (!targetId) return;
+    const res = await authFetch(`/docs/${targetId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(`delete doc ${targetId} failed: ${res.status}`);
+    }
+    return;
+  }
+
+  if (item.op === "update" && !localDoc && !item.backend_id) {
+    // Doc was already deleted locally
+    return;
+  }
+
+  const effectiveTitle = localDoc?.title ?? rawPayload.title ?? "Untitled";
+  const effectiveContent = localDoc !== null ? (localDoc.content ?? "") : (rawPayload.content ?? "");
+  const effectiveStatusNum = localDoc
+    ? normalizeDocStatus(localDoc.status)
+    : normalizeDocStatus(rawPayload.status);
+  const statusVal = effectiveStatusNum === 1 ? "PUBLISHED" : "DRAFT";
+  const slugVal = localDoc?.slug || rawPayload.slug || item.local_id;
+
   const payload = {
-    title: rawPayload.title || "Untitled",
-    slug: rawPayload.slug || item.local_id,
-    content: rawPayload.content ?? "",
+    title: effectiveTitle,
+    slug: slugVal,
+    content: effectiveContent,
     status: statusVal,
   };
+  const sentRemoteHash = computeDocRemoteHashSync({
+    title: effectiveTitle,
+    content: effectiveContent,
+    status: effectiveStatusNum,
+  });
+  const localKey = localDoc?.id ?? item.backend_id ?? item.local_id;
 
   if (item.op === "create") {
     const res = await authFetch("/docs", {
@@ -72,42 +102,36 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
     const json = await res.json();
     const remoteDoc = json?.data ?? json;
     if (remoteDoc?.id) {
-      const localNumId = parseOrHashId(item.local_id, "doc-");
-      // Remap local_id → backend_id for any pending follow-up ops
-      await remapLocalId("doc", item.local_id, remoteDoc.id);
-      await linkRemoteDocToLocal(localNumId, remoteDoc, { force: true });
+      await linkRemoteDocToLocal(localKey, remoteDoc as Record<string, unknown>, {
+        force: true,
+        confirmedRemoteHash: sentRemoteHash,
+      });
     }
     return;
-  }
-
-  const backendId = item.backend_id;
-  if (!backendId) {
-    throw new Error(`${item.op} doc missing backend_id (local_id=${item.local_id})`);
   }
 
   if (item.op === "update") {
-    const res = await authFetch(`/docs/${payload.slug || backendId}`, {
+    const targetId = localDoc?.backendUuid || localDoc?.slug || item.local_id;
+    let res = await authFetch(`/docs/${targetId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+    if (res.status === 404) {
+      res = await authFetch("/docs", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
     if (!res.ok) {
-      throw new Error(`update doc ${backendId} failed: ${res.status}`);
+      throw new Error(`update doc ${targetId} failed: ${res.status}`);
     }
     const json = await res.json();
     const remoteDoc = json?.data ?? json;
-    if (remoteDoc) {
-      await linkRemoteDocToLocal(backendId, remoteDoc, { force: true });
-    }
-    return;
-  }
-
-  if (item.op === "delete") {
-    const res = await authFetch(`/docs/${backendId}`, {
-      method: "DELETE",
-    });
-    // 404 is fine — already deleted on backend
-    if (!res.ok && res.status !== 404) {
-      throw new Error(`delete doc ${backendId} failed: ${res.status}`);
+    if (remoteDoc?.id) {
+      await linkRemoteDocToLocal(localKey, remoteDoc as Record<string, unknown>, {
+        force: true,
+        confirmedRemoteHash: sentRemoteHash,
+      });
     }
     return;
   }

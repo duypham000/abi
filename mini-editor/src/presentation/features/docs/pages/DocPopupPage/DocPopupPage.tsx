@@ -76,12 +76,18 @@ export default function DocPopupPage() {
     handleMetadataChange,
     triggerSave,
     runWithSaveStatus,
+    applyExternalSyncedDoc,
   } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
   // Wait for the first fresh server round-trip before showing the editor (avoids
   // mounting with stale RTK Query cache data that hasn't been refreshed yet).
-  const initialFetchDoneRef = useRef(false);
-  if (doc && !isFetching) initialFetchDoneRef.current = true;
-  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current);
+  const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
+  if (initialFetchDoneRef.current.docId !== docId) {
+    initialFetchDoneRef.current = { docId, done: false };
+  }
+  if (doc && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
 
   const [deleteDoc] = useDeleteDocMutation();
   const [createDoc] = useCreateDocMutation();
@@ -89,7 +95,7 @@ export default function DocPopupPage() {
 
   const docMeta = useMemo(() => parseDocMetadata(doc?.metadata ?? null), [doc?.metadata]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id]) as any[];
+  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id, doc?.content]) as any[];
 
   // Set window min size on mount
   useEffect(() => {
@@ -180,19 +186,7 @@ export default function DocPopupPage() {
     try {
       const res = await restoreDocsFromServer({ ids: [docId] }).unwrap();
       if (res.restored.length > 0) {
-        const restored = res.restored[0];
-        const blocks = parseInitialBlocks(restored.content);
-        if (editorRef.current) {
-          try {
-            editorRef.current.replaceBlocks(editorRef.current.document, blocks);
-          } catch (e) {
-            console.warn("[DocPopup] replaceBlocks on restore failed:", e);
-          }
-          handleBlocksChange(blocks);
-        }
-        if (restored.title && restored.title !== doc?.title) {
-          handleTitleChange(restored.title);
-        }
+        applyExternalSyncedDoc(res.restored[0]);
         message.success("Đã khôi phục tài liệu từ Server!");
       } else {
         message.warning("Không tìm thấy bản lưu của tài liệu này trên Server.");

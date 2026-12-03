@@ -119,7 +119,7 @@ export function useConnectivityManager() {
             ).unwrap();
             if (pullRes?.items && Array.isArray(pullRes.items)) {
               for (const doc of pullRes.items) {
-                await cacheDoc(doc, { force: true });
+                await cacheDoc(doc);
               }
             }
             dispatch(docsApi.util.invalidateTags(["Doc"]));

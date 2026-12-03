@@ -323,16 +323,22 @@ export function SeriesDetailPanel({ seriesIdProp }: SeriesDetailPanelProps) {
   );
 
   const handleNewDoc = async () => {
-    const doc = await createDoc({
-      title: "Untitled",
-      content: null,
-      plainText: null,
-      metadata: null,
-      seriesId,
-      lastSync: null,
-      status: 0,
-    }).unwrap();
-    openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title, singleton: true });
+    try {
+      const doc = await createDoc({
+        title: "Untitled",
+        content: null,
+        plainText: null,
+        metadata: null,
+        seriesId,
+        lastSync: null,
+        status: 0,
+      }).unwrap();
+      if (doc?.id) {
+        openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
+      }
+    } catch (err) {
+      console.error("[SeriesDetailPanel New Doc] failed:", err);
+    }
   };
 
   const handleDeleteSeries = async () => {

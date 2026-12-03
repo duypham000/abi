@@ -75,7 +75,12 @@ export function DocsPanel() {
         lastSync: null,
         status: 0,
       }).unwrap();
+      if (!doc?.id) {
+        console.error("[DocsPanel New Doc] missing doc.id:", doc);
+        return;
+      }
       addRecent({ id: doc.id, title: doc.title || "Untitled" });
+      setRecent(getRecent());
       openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
     } catch (err) {
       console.error("[DocsPanel New Doc] failed:", err);
