@@ -71,6 +71,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   const {
     canvas,
     isLoading,
+    isFetching,
     notFound,
     saveStatus,
     initialScene,
@@ -80,6 +81,15 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     getLatestScene,
     createNewCanvas,
   } = useCanvasEditor(canvasId);
+
+  const initialFetchDoneRef = useRef<{ canvasId: number; done: boolean }>({ canvasId, done: false });
+  if (initialFetchDoneRef.current.canvasId !== canvasId) {
+    initialFetchDoneRef.current = { canvasId, done: false };
+  }
+  if (canvas && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
   const [localTitle, setLocalTitle] = useState(canvas?.title || "Untitled Canvas");
   const isTitleFocusedRef = useRef(false);
 
@@ -215,7 +225,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   }, []);
 
   const authUser = useSelector((state: RootState) => state.auth.user);
-  const { collaboration, isResolved } = useCanvasYjsCollaboration(
+  const { collaboration } = useCanvasYjsCollaboration(
     canvasId,
     authUser,
     api,
@@ -340,7 +350,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   }, [canvasId, restoreCanvasesFromServer]);
 
   useEffect(() => {
-    if (!api || !isResolved || !canvasId) return;
+    if (effectivelyLoading || !api || !canvasId) return;
     const pending = consumePendingDeeplink("canvas", canvasId, [
       canvas?.backendUuid,
       canvas?.slug,
@@ -349,7 +359,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
       const t = window.setTimeout(() => navigateToCanvasDeeplinkTarget(pending), 150);
       return () => window.clearTimeout(t);
     }
-  }, [api, isResolved, canvasId, canvas?.backendUuid, canvas?.slug, navigateToCanvasDeeplinkTarget]);
+  }, [effectivelyLoading, api, canvasId, canvas?.backendUuid, canvas?.slug, navigateToCanvasDeeplinkTarget]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1013,10 +1023,10 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     );
   }
 
-  if (isLoading || !initialScene || !isResolved) {
+  if (effectivelyLoading || !initialScene) {
     const loadingContent = (
       <main className="dashboard-main canvas-editor-loading">
-        <Loading label="Đang kết nối phòng vẽ thời gian thực…" />
+        <Loading label="Đang tải bảng vẽ…" />
       </main>
     );
     if (panelMode) return loadingContent;
