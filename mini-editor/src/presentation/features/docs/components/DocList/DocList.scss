@@ -12,7 +12,7 @@
   top: var(--doc-list-sticky-top, 0px);
   z-index: 15;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 96px 155px 96px;
+  grid-template-columns: minmax(0, 1fr) 96px 155px 96px;
   align-items: center;
   gap: 12px;
   padding: 8px 16px;
@@ -30,7 +30,7 @@
   }
 
   &.has-checkbox {
-    grid-template-columns: 20px minmax(0, 1fr) 150px 96px 155px 96px;
+    grid-template-columns: 20px minmax(0, 1fr) 96px 155px 96px;
   }
 }
 

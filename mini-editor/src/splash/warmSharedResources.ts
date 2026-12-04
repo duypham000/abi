@@ -1,6 +1,6 @@
 /**
  * Splash Resource Warming:
- * 1. Ensures SQLite tables & L1 cache (`docs`, `canvas`, `series`, `resource_cache`) are warm.
+ * 1. Ensures SQLite tables & L1 cache (`docs`, `canvas`, `resource_cache`) are warm.
  * 2. If a refresh token exists in the OS keyring (`auth_is_authenticated`), refreshes
  *    the in-memory access token in Rust `AuthCore` (bounded to 2500ms) so the main
  *    window receives a live JWT immediately on mount instead of falling back to LOCAL_USER.
@@ -18,7 +18,6 @@ import {
 } from "@/infrastructure/tauri/resourceCacheService";
 import { listDocsFromSqlite } from "@/infrastructure/tauri/docCacheService";
 import { listCanvasFromSqlite } from "@/infrastructure/tauri/canvasCacheService";
-import { listSeriesFromSqlite } from "@/infrastructure/tauri/seriesCacheService";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 
 const TOKEN_WARM_TIMEOUT_MS = 2500;
@@ -38,7 +37,6 @@ export async function warmSharedResources(onStep?: (step: string) => void): Prom
         preloadAllCachedResources(),
         listDocsFromSqlite({ page: 0, size: 20 }),
         listCanvasFromSqlite({ page: 0, size: 20 }),
-        listSeriesFromSqlite({ page: 0, size: 50 }),
       ])
     : preloadAllCachedResources();
 

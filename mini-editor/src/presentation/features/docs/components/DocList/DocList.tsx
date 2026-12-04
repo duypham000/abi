@@ -5,7 +5,7 @@ import { Loading } from "@/presentation/components/ui/Loading/Loading";
 import DocCard from "../DocCard";
 import "./DocList.scss";
 
-export type DocSortField = "title" | "series" | "status" | "updatedAt";
+export type DocSortField = "title" | "status" | "updatedAt";
 export type DocSortDirection = "ASC" | "DESC";
 
 export interface DocSortConfig {
@@ -82,14 +82,6 @@ export default function DocList({
         >
           <span>Name</span>
           <SortIndicator field="title" sortConfig={sortConfig} />
-        </button>
-        <button
-          type="button"
-          className={`doc-explorer-col-btn${sortConfig?.field === "series" ? " is-active" : ""}`}
-          onClick={() => onSortChange?.("series")}
-        >
-          <span>Series</span>
-          <SortIndicator field="series" sortConfig={sortConfig} />
         </button>
         <button
           type="button"

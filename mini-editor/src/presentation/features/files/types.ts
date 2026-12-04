@@ -6,7 +6,7 @@ export const TRASH_RETENTION_DAYS = 30;
 
 export type FileItemKind = "folder" | "doc" | "canvas";
 
-export type FileSortField = "title" | "type" | "series" | "status" | "updatedAt";
+export type FileSortField = "title" | "type" | "status" | "updatedAt";
 export type FileSortDirection = "ASC" | "DESC";
 
 export interface FileSortConfig {
@@ -34,8 +34,6 @@ export type UnifiedFileItem =
       id: number;
       title: string;
       folderId: string | null;
-      seriesId: number | null;
-      seriesName: string | null;
       status: 0 | 1;
       updatedAt: string | null;
       doc: DocDto;
@@ -46,8 +44,6 @@ export type UnifiedFileItem =
       id: number;
       title: string;
       folderId: string | null;
-      seriesId: null;
-      seriesName: null;
       status: 0 | 1;
       updatedAt: string | null;
       canvas: CanvasDto;

@@ -27,9 +27,6 @@ const TranslatePage = lazy(() => import("@/presentation/features/translate/pages
 const AgentPanelPage = lazy(() => import("@/presentation/features/agent/pages/AgentPanelPage"));
 const AgentPlanPage = lazy(() => import("@/presentation/features/agent/pages/AgentPlanPage"));
 const WorkflowPanelPage = lazy(() => import("@/presentation/features/agent/pages/WorkflowPanelPage"));
-const SeriesDetailPanel = lazy(() =>
-  import("@/presentation/features/series/pages/SeriesDetailPanel").then((m) => ({ default: m.SeriesDetailPanel }))
-);
 
 function PanelSuspense({ children }: { children: React.ReactNode }) {
   return (
@@ -75,7 +72,6 @@ export const componentMap: ComponentMap = {
       <WorkflowPanelPage panelMode />
     </PanelSuspense>
   ),
-  [PANEL_TYPES.SERIES_DETAIL]: (state) => <PanelSuspense><SeriesDetailPanel panelMode seriesIdProp={state.id as number | undefined} /></PanelSuspense>,
 };
 
 // ── Walk GL content tree to find ComponentItems ───────────────────────────
@@ -105,7 +101,6 @@ export function useOpenPanel(layout: GoldenLayout | null) {
             type === PANEL_TYPES.DOC_EDITOR ||
             type === PANEL_TYPES.DOC_SYNC_MERGE ||
             type === PANEL_TYPES.CANVAS_EDITOR ||
-            type === PANEL_TYPES.SERIES_DETAIL ||
             type === PANEL_TYPES.AGENT_PLAN;
           const sameId =
             existingId == null

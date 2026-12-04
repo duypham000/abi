@@ -1,6 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 
-export type SidebarKey = "features" | "docs" | "series" | "demo" | "git";
+export type SidebarKey = "features" | "docs" | "demo" | "git";
 
 /**
  * Connectivity state machine:

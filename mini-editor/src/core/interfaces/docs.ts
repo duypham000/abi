@@ -30,8 +30,6 @@ export interface DocDto {
   content: string | null;
   plainText: string | null;
   metadata: string | null;
-  seriesId?: number | null;
-  seriesName?: string | null;
   lastSync: string | null;
   status: DocStatus;
   createdBy: { id: number; username: string; email: string } | null;
@@ -54,7 +52,6 @@ export interface DocRequest {
   content: string | null;
   plainText?: string | null;
   metadata: string | null;
-  seriesId?: number | null;
   lastSync: string | null;
   status: DocStatus;
   yjsState?: string | null;

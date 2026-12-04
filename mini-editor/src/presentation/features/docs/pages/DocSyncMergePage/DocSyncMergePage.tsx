@@ -198,7 +198,6 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
         content: normalizedContent,
         plainText: localDoc.plainText ?? null,
         metadata: localDoc.metadata ?? serverDoc.metadata ?? null,
-        seriesId: localDoc.seriesId ?? serverDoc.seriesId ?? null,
         lastSync: new Date().toISOString(),
         status: mergedStatus,
         yjsState: null,

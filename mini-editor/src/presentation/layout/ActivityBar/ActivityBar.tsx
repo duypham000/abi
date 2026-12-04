@@ -9,7 +9,6 @@ import {
   LayoutGridIcon,
   FileTextIcon,
   FlaskConicalIcon,
-  BookOpenIcon,
   SettingsIcon,
   GripVerticalIcon,
   GitBranchIcon,
@@ -58,7 +57,6 @@ function useDragHandle(type: string) {
 const NAV_ITEMS: { icon: React.ReactNode; label: string; sidebarKey: SidebarKey }[] = [
   { icon: <LayoutGridIcon size={20} />,    label: "Features",       sidebarKey: "features" },
   { icon: <FileTextIcon size={20} />,      label: "Docs",           sidebarKey: "docs" },
-  { icon: <BookOpenIcon size={20} />,      label: "Series",         sidebarKey: "series" },
   { icon: <GitBranchIcon size={20} />,     label: "Source Control", sidebarKey: "git" },
   { icon: <FlaskConicalIcon size={20} />,  label: "Demo",           sidebarKey: "demo" },
 ];

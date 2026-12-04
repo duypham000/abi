@@ -8,7 +8,6 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
-  FolderKanban,
   Frame,
   Plus,
   RotateCcw,
@@ -44,7 +43,6 @@ import {
   useRestoreCanvasesFromServerMutation,
   useUpdateCanvasMutation,
 } from "@/infrastructure/api/canvasApi";
-import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
 import { useDocs } from "@/presentation/features/docs/hooks/useDocs";
 import { addRecent } from "@/presentation/features/docs/utils/recentDocs";
 import {
@@ -52,7 +50,6 @@ import {
   type ImportFormat,
   type ImportTextFormat,
 } from "@/presentation/features/docs/pages/DocEditorPage/components/ImportModal/ImportModal";
-import { SeriesManagerModal } from "@/presentation/features/docs/components";
 import { useCanvas } from "@/presentation/features/canvas/hooks/useCanvas";
 import { EMPTY_SCENE } from "@/presentation/features/canvas/hooks/useCanvasEditor";
 import FileList from "../../components/FileList/FileList";
@@ -88,13 +85,11 @@ export default function FileListPage({
   const [searchAllFolders, setSearchAllFolders] = useState(false);
   const [typeFilter, setTypeFilter] = useState<FileTypeFilter>(initialTypeFilter);
   const [statusFilter, setStatusFilter] = useState<FileStatusFilter>("all");
-  const [selectedSeriesId, setSelectedSeriesId] = useState<number | undefined>(undefined);
   const [sortConfig, setSortConfig] = usePersistedState<FileSortConfig>("files-list-sort", {
     field: "updatedAt",
     direction: "DESC",
   });
 
-  const [seriesManagerOpen, setSeriesManagerOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [folderModalMode, setFolderModalMode] = useState<FolderModalMode | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -117,7 +112,7 @@ export default function FileListPage({
     softDeleteFolder,
   } = useFolderTree();
 
-  const { docs, isLoading: isDocsLoading, deleteDoc } = useDocs(0, 200, undefined, "updatedAt", "DESC");
+  const { docs, isLoading: isDocsLoading, deleteDoc } = useDocs(0, 200, "updatedAt", "DESC");
   const {
     canvases,
     isLoading: isCanvasesLoading,
@@ -125,7 +120,6 @@ export default function FileListPage({
     createCanvas,
     deleteCanvas,
   } = useCanvas();
-  const { data: seriesList, isLoading: seriesLoading } = useListSeriesQuery({ page: 0, size: 100 });
 
   const [createDoc] = useCreateDocMutation();
   const [updateDoc] = useUpdateDocMutation();
@@ -172,14 +166,6 @@ export default function FileListPage({
     ro.observe(bar);
     return () => ro.disconnect();
   }, []);
-
-  const seriesNameById = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const s of seriesList?.items ?? []) {
-      map.set(s.id, s.name);
-    }
-    return map;
-  }, [seriesList]);
 
   const activeDocs = useMemo(
     () => docs.filter((d) => !parseDocMetadata(d.metadata).deletedAt),
@@ -239,7 +225,7 @@ export default function FileListPage({
       : (childrenByParentId.get(currentFolderId) ?? []);
 
     const folderItems: UnifiedFileItem[] =
-      typeFilter === "all" && statusFilter === "all" && selectedSeriesId === undefined
+      typeFilter === "all" && statusFilter === "all"
         ? candidateFolders
             .filter((f) => !queryLower || f.name.toLowerCase().includes(queryLower))
             .map((f) => ({
@@ -267,7 +253,6 @@ export default function FileListPage({
               const meta = parseDocMetadata(d.metadata);
               const fid = normalizeFolderId(meta.folderId);
               if (!isGlobalSearch && fid !== currentFolderId) return false;
-              if (selectedSeriesId !== undefined && d.seriesId !== selectedSeriesId) return false;
               if (statusFilter === "published" && d.status !== 1) return false;
               if (statusFilter === "draft" && d.status === 1) return false;
               if (queryLower && !debouncedQuery && !d.title.toLowerCase().includes(queryLower)) return false;
@@ -275,25 +260,21 @@ export default function FileListPage({
             })
             .map((d) => {
               const meta = parseDocMetadata(d.metadata);
-              const seriesName =
-                d.seriesName || (d.seriesId && seriesNameById.get(d.seriesId)) || null;
               return {
                 kind: "doc",
                 key: `doc:${d.id}`,
                 id: d.id,
                 title: d.title || "Untitled",
                 folderId: normalizeFolderId(meta.folderId),
-                seriesId: d.seriesId ?? null,
-                seriesName,
                 status: d.status === 1 ? 1 : 0,
                 updatedAt: d.updatedAt || d.lastSync || null,
-                doc: { ...d, seriesName },
+                doc: d,
               };
             });
 
     // Canvases
     const canvasItems: UnifiedFileItem[] =
-      typeFilter === "doc" || selectedSeriesId !== undefined
+      typeFilter === "doc"
         ? []
         : activeCanvases
             .filter((c) => {
@@ -315,8 +296,6 @@ export default function FileListPage({
                 id: c.id,
                 title: c.title || "Untitled Canvas",
                 folderId: normalizeFolderId(meta.folderId),
-                seriesId: null,
-                seriesName: null,
                 status: c.status === 1 ? 1 : 0,
                 updatedAt: c.updatedAt || c.lastSync || null,
                 canvas: c,
@@ -334,15 +313,6 @@ export default function FileListPage({
           case "type":
             cmp = a.kind.localeCompare(b.kind);
             break;
-          case "series": {
-            const sa = a.kind === "doc" ? a.seriesName || "" : "";
-            const sb = b.kind === "doc" ? b.seriesName || "" : "";
-            if (!sa && !sb) cmp = 0;
-            else if (!sa) return 1;
-            else if (!sb) return -1;
-            else cmp = sa.localeCompare(sb, undefined, { sensitivity: "base" });
-            break;
-          }
           case "status": {
             const stA = a.kind === "folder" ? -1 : a.status;
             const stB = b.kind === "folder" ? -1 : b.status;
@@ -370,12 +340,10 @@ export default function FileListPage({
     currentFolderId,
     typeFilter,
     statusFilter,
-    selectedSeriesId,
     folderChildCountMap,
     searchDocResults,
     activeDocs,
     activeCanvases,
-    seriesNameById,
     sortConfig,
     normalizeFolderId,
   ]);
@@ -403,7 +371,7 @@ export default function FileListPage({
       } else {
         setSortConfig({
           field,
-          direction: field === "title" || field === "series" || field === "type" ? "ASC" : "DESC",
+          direction: field === "title" || field === "type" ? "ASC" : "DESC",
         });
       }
     },
@@ -439,7 +407,6 @@ export default function FileListPage({
           content: doc.content,
           plainText: doc.plainText,
           metadata: serializeDocMetadata({ ...meta, folderId: targetFolderId }),
-          seriesId: doc.seriesId ?? null,
           lastSync: doc.lastSync,
           status: doc.status,
           yjsState: doc.yjsState,
@@ -488,7 +455,6 @@ export default function FileListPage({
               content: item.doc.content,
               plainText: item.doc.plainText,
               metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
-              seriesId: item.doc.seriesId ?? null,
               lastSync: item.doc.lastSync,
               status: item.doc.status,
               yjsState: item.doc.yjsState,
@@ -524,7 +490,6 @@ export default function FileListPage({
                 content: d.content,
                 plainText: d.plainText,
                 metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
-                seriesId: d.seriesId ?? null,
                 lastSync: d.lastSync,
                 status: d.status,
                 yjsState: d.yjsState,
@@ -927,8 +892,7 @@ export default function FileListPage({
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
       typeFilter !== "all" ||
-      statusFilter !== "all" ||
-      selectedSeriesId !== undefined
+      statusFilter !== "all"
   );
 
   const handleResetFilters = useCallback(() => {
@@ -936,7 +900,6 @@ export default function FileListPage({
     setDebouncedQuery("");
     setTypeFilter("all");
     setStatusFilter("all");
-    setSelectedSeriesId(undefined);
   }, []);
 
   const isLoadingDisplay =
@@ -995,15 +958,6 @@ export default function FileListPage({
               >
                 <Trash2 size={14} />
                 <span>Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}</span>
-              </button>
-              <button
-                type="button"
-                className="files-cmd-btn files-cmd-btn--ghost"
-                onClick={() => setSeriesManagerOpen(true)}
-                title="Quản lý Series"
-              >
-                <FolderKanban size={14} />
-                <span>Series</span>
               </button>
               <button
                 type="button"
@@ -1132,21 +1086,6 @@ export default function FileListPage({
               </div>
 
               <Select
-                placeholder="All Series"
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                loading={seriesLoading}
-                value={selectedSeriesId}
-                onChange={(val) => setSelectedSeriesId(val)}
-                className="files-explorer-select"
-                options={(seriesList?.items ?? []).map((s) => ({
-                  value: s.id,
-                  label: s.name,
-                }))}
-              />
-
-              <Select
                 value={`${sortConfig.field}:${sortConfig.direction}`}
                 onChange={(val) => {
                   const [field, direction] = val.split(":") as [FileSortField, "ASC" | "DESC"];
@@ -1159,7 +1098,6 @@ export default function FileListPage({
                   { value: "title:ASC", label: "Name (A → Z)" },
                   { value: "title:DESC", label: "Name (Z → A)" },
                   { value: "type:ASC", label: "Type" },
-                  { value: "series:ASC", label: "Series (A → Z)" },
                   { value: "status:DESC", label: "Status (Published first)" },
                 ]}
               />
@@ -1281,10 +1219,6 @@ export default function FileListPage({
         onClose={() => setImportModalOpen(false)}
         onImport={handleImport}
         onImportText={handleImportText}
-      />
-      <SeriesManagerModal
-        open={seriesManagerOpen}
-        onClose={() => setSeriesManagerOpen(false)}
       />
       <FolderModal
         mode={folderModalMode}

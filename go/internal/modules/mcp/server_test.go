@@ -169,12 +169,12 @@ func TestMCP_AuthAndLifecycle(t *testing.T) {
 	})
 	var listRes mcp.ListToolsResult
 	_ = json.Unmarshal(envList.Result, &listRes)
-	if len(listRes.Tools) != 27 {
-		t.Fatalf("expected 27 tools, got %d", len(listRes.Tools))
+	if len(listRes.Tools) != 23 {
+		t.Fatalf("expected 23 tools, got %d", len(listRes.Tools))
 	}
 }
 
-func TestMCP_DocsSeriesCanvasResourcesAndPrompts(t *testing.T) {
+func TestMCP_DocsCanvasResourcesAndPrompts(t *testing.T) {
 	router, token := setupMCPTestRouter(t)
 
 	// --- Docs lifecycle ---
@@ -259,20 +259,6 @@ func TestMCP_DocsSeriesCanvasResourcesAndPrompts(t *testing.T) {
 	})
 	if rev1["state_vector_base64"] == "" {
 		t.Fatalf("expected non-empty revision snapshot")
-	}
-
-	// --- Series lifecycle ---
-	sCreated := callTool(t, router, token, "series_create", map[string]interface{}{
-		"name":        "Engineering RFCs",
-		"description": "Design docs",
-	})
-	sID := int(sCreated["id"].(float64))
-	sUpdated := callTool(t, router, token, "series_update", map[string]interface{}{
-		"id":   sID,
-		"name": "Architecture RFCs",
-	})
-	if sUpdated["name"] != "Architecture RFCs" {
-		t.Fatalf("series_update failed: %+v", sUpdated)
 	}
 
 	// --- Canvas lifecycle ---
@@ -377,7 +363,6 @@ func TestMCP_DocsSeriesCanvasResourcesAndPrompts(t *testing.T) {
 
 	// Cleanup
 	callTool(t, router, token, "canvas_delete", map[string]interface{}{"id": canvasID})
-	callTool(t, router, token, "series_delete", map[string]interface{}{"id": sID})
 	callTool(t, router, token, "docs_delete", map[string]interface{}{"id": childID})
 	callTool(t, router, token, "docs_delete", map[string]interface{}{"id": parentID})
 }

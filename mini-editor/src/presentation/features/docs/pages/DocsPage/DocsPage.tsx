@@ -6,8 +6,6 @@ import {
   ChevronRight,
   CloudDownload,
   FileText,
-  FolderKanban,
-  FolderOpen,
   Plus,
   RotateCcw,
   Search,
@@ -25,11 +23,9 @@ import { usePersistedState } from "@/presentation/hooks/usePersistedState";
 import { addRecent } from "../../utils/recentDocs";
 import { useDocs } from "../../hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation, useRestoreDocsFromServerMutation, type DeleteScope } from "@/infrastructure/api/docsApi";
-import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import { ImportModal, type ImportFormat, type ImportTextFormat } from "../DocEditorPage/components/ImportModal/ImportModal";
 import DocList, { type DocSortConfig, type DocSortField } from "../../components/DocList";
-import { SeriesManagerModal } from "../../components";
 import "./DocsPage.scss";
 
 type DocStatusFilter = "all" | "published" | "draft";
@@ -44,9 +40,7 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   const { openPanel } = useGoldenLayout();
   const { theme } = useSelector((state: RootState) => state.app);
   
-  const [selectedSeriesId, setSelectedSeriesId] = useState<number | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<DocStatusFilter>("all");
-  const [seriesManagerOpen, setSeriesManagerOpen] = useState(false);
   const [sortConfig, setSortConfig] = usePersistedState<DocSortConfig>("docs-list-sort", {
     field: "updatedAt",
     direction: "DESC",
@@ -55,12 +49,9 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   const { docs, isLoading, isDeleting, deleteDoc } = useDocs(
     0,
     20,
-    selectedSeriesId,
     sortConfig.field,
     sortConfig.direction
   );
-
-  const { data: seriesList, isLoading: seriesLoading } = useListSeriesQuery({ page: 0, size: 100 });
 
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -99,29 +90,15 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
     { skip: !debouncedQuery }
   );
 
-  const seriesNameById = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const s of seriesList?.items ?? []) {
-      map.set(s.id, s.name);
-    }
-    return map;
-  }, [seriesList]);
-
   const rawDocs = debouncedQuery ? (searchResults ?? []) : docs;
   const displayDocs = useMemo(() => {
     const filtered = rawDocs.filter((d) => {
-      if (selectedSeriesId !== undefined && d.seriesId !== selectedSeriesId) return false;
       if (statusFilter === "published" && d.status !== 1) return false;
       if (statusFilter === "draft" && d.status === 1) return false;
       return true;
     });
-    const enriched = filtered.map((d) =>
-      !d.seriesName && d.seriesId && seriesNameById.has(d.seriesId)
-        ? { ...d, seriesName: seriesNameById.get(d.seriesId) ?? null }
-        : d
-    );
     const dir = sortConfig.direction === "ASC" ? 1 : -1;
-    return [...enriched].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let cmp = 0;
       switch (sortConfig.field) {
         case "title":
@@ -129,15 +106,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
             sensitivity: "base",
           });
           break;
-        case "series": {
-          const sa = a.seriesName || "";
-          const sb = b.seriesName || "";
-          if (!sa && !sb) cmp = 0;
-          else if (!sa) return 1; // Keep unassigned series at the bottom
-          else if (!sb) return -1;
-          else cmp = sa.localeCompare(sb, undefined, { sensitivity: "base" });
-          break;
-        }
         case "status":
           cmp = (a.status ?? 0) - (b.status ?? 0);
           break;
@@ -152,16 +120,13 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
       if (cmp !== 0) return cmp * dir;
       return b.id - a.id;
     });
-  }, [rawDocs, selectedSeriesId, statusFilter, seriesNameById, sortConfig]);
+  }, [rawDocs, statusFilter, sortConfig]);
 
-  const activeSeriesName =
-    selectedSeriesId !== undefined ? seriesNameById.get(selectedSeriesId) ?? `Series #${selectedSeriesId}` : null;
-  const hasActiveFilters = Boolean(searchQuery.trim() || selectedSeriesId !== undefined || statusFilter !== "all");
+  const hasActiveFilters = Boolean(searchQuery.trim() || statusFilter !== "all");
 
   const handleResetFilters = useCallback(() => {
     setSearchQuery("");
     setDebouncedQuery("");
-    setSelectedSeriesId(undefined);
     setStatusFilter("all");
   }, []);
 
@@ -177,7 +142,7 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
       } else {
         setSortConfig({
           field,
-          direction: field === "title" || field === "series" ? "ASC" : "DESC",
+          direction: field === "title" ? "ASC" : "DESC",
         });
       }
     },
@@ -470,34 +435,11 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
           <div className="docs-explorer-top">
             <div className="docs-explorer-breadcrumb" aria-label="Docs location">
               <span className="docs-explorer-breadcrumb__icon" aria-hidden="true">
-                {activeSeriesName ? <FolderOpen size={16} /> : <FileText size={16} />}
+                <FileText size={16} />
               </span>
               <span className="docs-explorer-breadcrumb__root">Workspace</span>
               <ChevronRight size={14} className="docs-explorer-breadcrumb__sep" />
-              <button
-                type="button"
-                className={`docs-explorer-breadcrumb__crumb${!activeSeriesName ? " is-current" : ""}`}
-                onClick={() => setSelectedSeriesId(undefined)}
-              >
-                Docs
-              </button>
-              {activeSeriesName && (
-                <>
-                  <ChevronRight size={14} className="docs-explorer-breadcrumb__sep" />
-                  <span className="docs-explorer-breadcrumb__crumb is-current" title={activeSeriesName}>
-                    {activeSeriesName}
-                    <button
-                      type="button"
-                      className="docs-explorer-breadcrumb__clear"
-                      onClick={() => setSelectedSeriesId(undefined)}
-                      aria-label="Clear series filter"
-                      title="Back to all Docs"
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                </>
-              )}
+              <span className="docs-explorer-breadcrumb__crumb is-current">Docs</span>
               <span className="docs-explorer-count" title="Visible documents">
                 {displayDocs.length}
                 {rawDocs.length !== displayDocs.length ? ` / ${rawDocs.length}` : ""}
@@ -505,15 +447,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
             </div>
 
             <div className="docs-explorer-commands">
-              <button
-                type="button"
-                className="docs-cmd-btn docs-cmd-btn--ghost"
-                onClick={() => setSeriesManagerOpen(true)}
-                title="Manage Series"
-              >
-                <FolderKanban size={15} />
-                <span>Series</span>
-              </button>
               <button
                 type="button"
                 className="docs-cmd-btn docs-cmd-btn--outline"
@@ -582,21 +515,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
               </div>
 
               <Select
-                placeholder="All Series"
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                loading={seriesLoading}
-                value={selectedSeriesId}
-                onChange={(val) => setSelectedSeriesId(val)}
-                className="docs-explorer-select"
-                options={(seriesList?.items ?? []).map((s) => ({
-                  value: s.id,
-                  label: s.name,
-                }))}
-              />
-
-              <Select
                 value={`${sortConfig.field}:${sortConfig.direction}`}
                 onChange={(val) => {
                   const [field, direction] = val.split(":") as [DocSortField, "ASC" | "DESC"];
@@ -608,7 +526,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
                   { value: "updatedAt:ASC", label: "Modified (Oldest)" },
                   { value: "title:ASC", label: "Name (A → Z)" },
                   { value: "title:DESC", label: "Name (Z → A)" },
-                  { value: "series:ASC", label: "Series (A → Z)" },
                   { value: "status:DESC", label: "Status (Published first)" },
                 ]}
               />
@@ -719,10 +636,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
         onClose={() => setImportModalOpen(false)}
         onImport={handleImport}
         onImportText={handleImportText}
-      />
-      <SeriesManagerModal
-        open={seriesManagerOpen}
-        onClose={() => setSeriesManagerOpen(false)}
       />
     </>
   );

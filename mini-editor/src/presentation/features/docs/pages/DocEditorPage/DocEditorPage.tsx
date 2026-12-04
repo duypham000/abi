@@ -196,7 +196,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     handleBlocksChange: baseHandleBlocksChange,
     handleTitleChange: baseHandleTitleChange,
     handleMetadataChange,
-    handleSeriesIdChange,
     triggerSave,
     runWithSaveStatus,
     getLatestSnapshot,
@@ -1297,7 +1296,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
                 doc={doc}
                 editor={editor}
                 onMetadataChange={handleMetadataChange}
-                onSeriesIdChange={handleSeriesIdChange}
                 activeTab={rightPanelTab}
                 settings={editorSettings}
                 onSettingsChange={handleSettingsChange}

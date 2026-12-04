@@ -103,7 +103,7 @@ export function createTomoMcpServer(goClient: GoClient): McpServer {
     },
     {
       instructions:
-        'Tomo realtime workspace MCP server. Supports Docs CRUD, Series collections, live BlockNote Yjs collaboration (read/write Markdown, insert/update/delete blocks, embed Excalidraw canvases), and live Excalidraw Canvas editing (add/update/delete elements and auto-laid-out diagrams).',
+        'Tomo realtime workspace MCP server. Supports Docs CRUD, live BlockNote Yjs collaboration (read/write Markdown, insert/update/delete blocks, embed Excalidraw canvases), and live Excalidraw Canvas editing (add/update/delete elements and auto-laid-out diagrams).',
     },
   );
 
@@ -328,87 +328,6 @@ export function createTomoMcpServer(goClient: GoClient): McpServer {
       try {
         const revisions = await goClient.listRevisions(id);
         return jsonToolResponse({ doc_id: id, revisions });
-      } catch (e) {
-        return errorToolResponse(e);
-      }
-    },
-  );
-
-  // =========================================================================
-  // Series Tools
-  // =========================================================================
-
-  server.registerTool(
-    'series_list',
-    {
-      description: 'List or search document series.',
-      inputSchema: {
-        search: z.string().optional(),
-        page: z.number().int().min(0).optional(),
-        size: z.number().int().positive().optional(),
-      },
-      annotations: { readOnlyHint: true },
-    },
-    async (args) => {
-      try {
-        const res = await goClient.listSeries(args);
-        return jsonToolResponse(res);
-      } catch (e) {
-        return errorToolResponse(e);
-      }
-    },
-  );
-
-  server.registerTool(
-    'series_create',
-    {
-      description: 'Create a new document series.',
-      inputSchema: {
-        name: z.string().min(1),
-        description: z.string().optional(),
-      },
-    },
-    async (args) => {
-      try {
-        const res = await goClient.createSeries(args);
-        return jsonToolResponse(res);
-      } catch (e) {
-        return errorToolResponse(e);
-      }
-    },
-  );
-
-  server.registerTool(
-    'series_update',
-    {
-      description: 'Update an existing series name or description.',
-      inputSchema: {
-        id: z.number().int().positive(),
-        name: z.string().optional(),
-        description: z.string().optional(),
-      },
-    },
-    async ({ id, name, description }) => {
-      try {
-        const res = await goClient.updateSeries(id, { name, description });
-        return jsonToolResponse(res);
-      } catch (e) {
-        return errorToolResponse(e);
-      }
-    },
-  );
-
-  server.registerTool(
-    'series_delete',
-    {
-      description: 'Delete a series by numeric ID.',
-      inputSchema: { id: z.number().int().positive() },
-      annotations: { destructiveHint: true },
-    },
-    async ({ id }) => {
-      try {
-        await goClient.deleteSeries(id);
-        return jsonToolResponse({ deleted: true, id });
       } catch (e) {
         return errorToolResponse(e);
       }

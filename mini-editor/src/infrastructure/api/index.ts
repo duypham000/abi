@@ -34,15 +34,6 @@ export {
   useDeleteNoteMutation,
 } from "./notesApi";
 export {
-  seriesApi,
-  useListSeriesQuery,
-  useGetSeriesByIdQuery,
-  useCreateSeriesMutation,
-  useUpdateSeriesMutation,
-  useDeleteSeriesMutation,
-  useSearchSeriesQuery,
-} from "./seriesApi";
-export {
   githubApi,
   useGetGithubUserQuery,
   useConnectGithubMutation,

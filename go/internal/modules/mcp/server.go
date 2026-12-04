@@ -172,7 +172,7 @@ func (s *Server) dispatch(ctx context.Context, userID, method string, params jso
 				Name:    "tomo-go-mcp",
 				Version: "1.0.0",
 			},
-			Instructions: "Tomo backend MCP server for Docs, Series, Canvases, and Yjs tokens. Use docs_* tools for documents and revisions, series_* for document collections, canvas_* for Excalidraw whiteboards and diagram elements, and yjs_mint_token when connecting to realtime Yjs collaboration.",
+			Instructions: "Tomo backend MCP server for Docs, Canvases, and Yjs tokens. Use docs_* tools for documents and revisions, canvas_* for Excalidraw whiteboards and diagram elements, and yjs_mint_token when connecting to realtime Yjs collaboration.",
 		}, nil
 
 	case "ping":

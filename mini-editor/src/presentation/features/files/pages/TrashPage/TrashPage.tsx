@@ -73,7 +73,7 @@ export default function TrashPage({ panelMode }: TrashPageProps) {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   const { trashedFolders, activeFolderById, restoreFolder, purgeFolderForever } = useFolderTree();
-  const { docs, isLoading: isDocsLoading, deleteDoc } = useDocs(0, 200, undefined, "updatedAt", "DESC");
+  const { docs, isLoading: isDocsLoading, deleteDoc } = useDocs(0, 200, "updatedAt", "DESC");
   const { canvases, isLoading: isCanvasesLoading, deleteCanvas } = useCanvas();
   const [updateDoc] = useUpdateDocMutation();
   const [updateCanvas] = useUpdateCanvasMutation();
@@ -166,7 +166,6 @@ export default function TrashPage({ panelMode }: TrashPageProps) {
                 folderId: validFolderId,
                 deletedAt: null,
               }),
-              seriesId: item.doc.seriesId ?? null,
               lastSync: item.doc.lastSync,
               status: item.doc.status,
               yjsState: item.doc.yjsState,

@@ -141,14 +141,6 @@ export default function FileList({
         </button>
         <button
           type="button"
-          className={`file-explorer-col-btn${sortConfig?.field === "series" ? " is-active" : ""}`}
-          onClick={() => onSortChange?.("series")}
-        >
-          <span>Series</span>
-          <SortIndicator field="series" sortConfig={sortConfig} />
-        </button>
-        <button
-          type="button"
           className={`file-explorer-col-btn${sortConfig?.field === "status" ? " is-active" : ""}`}
           onClick={() => onSortChange?.("status")}
         >
@@ -223,16 +215,6 @@ export default function FileList({
                   <span className={`file-row-badge file-row-badge--${item.kind}`}>
                     {item.kind === "folder" ? "Folder" : item.kind === "doc" ? "Doc" : "Canvas"}
                   </span>
-                </div>
-
-                <div className="file-row-series">
-                  {item.kind === "doc" && item.seriesName ? (
-                    <span className="file-row-badge file-row-badge--series" title={item.seriesName}>
-                      {item.seriesName}
-                    </span>
-                  ) : (
-                    <span className="file-row-empty-cell">—</span>
-                  )}
                 </div>
 
                 <div className="file-row-status">

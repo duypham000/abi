@@ -129,11 +129,9 @@ test('canvasYjs builds Excalidraw elements, labeled diagrams, and mutates Y.Map(
 function createMockGoClient() {
   const docs = new Map();
   const canvases = new Map();
-  const series = new Map();
   const snapshots = new Map();
   let nextDoc = 1;
   let nextCanvas = 1;
-  let nextSeries = 1;
 
   return {
     apiBase: 'http://mock.local/api/v1',
@@ -186,23 +184,6 @@ function createMockGoClient() {
     },
     async listRevisions() {
       return [];
-    },
-    async listSeries() {
-      return { success: true, data: Array.from(series.values()), total: series.size };
-    },
-    async createSeries({ name, description = '' }) {
-      const id = nextSeries++;
-      const s = { id, name, description };
-      series.set(id, s);
-      return s;
-    },
-    async updateSeries(id, patch) {
-      const s = series.get(id);
-      Object.assign(s, patch);
-      return s;
-    },
-    async deleteSeries(id) {
-      series.delete(id);
     },
     async listCanvases() {
       const items = Array.from(canvases.values());
@@ -263,7 +244,7 @@ test('createTomoMcpServer end-to-end tool calls, resources, and prompts via InMe
   await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
 
   const toolsList = await client.listTools();
-  assert.ok(toolsList.tools.length >= 29);
+  assert.ok(toolsList.tools.length >= 25);
   assert.ok(toolsList.tools.some((t) => t.name === 'docs_outline'));
 
   const parseJsonText = (res) => JSON.parse(res.content[0].text);
