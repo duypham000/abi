@@ -76,12 +76,15 @@ export interface DocMetadata {
   template: boolean;
   createdAt: string | null;
   bookmarks: string[];
+  folderId?: string | null;
+  deletedAt?: string | null;
 }
 
 export function parseDocMetadata(raw: string | null): DocMetadata {
   const defaults: DocMetadata = {
     starred: false, tags: [], tagColors: {}, properties: [],
     journal: false, template: false, createdAt: null, bookmarks: [],
+    folderId: null, deletedAt: null,
   };
   if (!raw) return defaults;
   try {

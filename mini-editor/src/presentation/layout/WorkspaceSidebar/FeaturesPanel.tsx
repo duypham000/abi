@@ -1,7 +1,7 @@
 import {
   LayoutDashboardIcon,
-  FileTextIcon,
-  FrameIcon,
+  FolderOpenIcon,
+  Trash2Icon,
   SettingsIcon,
   SearchIcon,
   Languages,
@@ -14,8 +14,8 @@ import "./FeaturesPanel.scss";
 
 const FEATURES: { type: PanelType; icon: React.ReactNode; emoji: string }[] = [
   { type: PANEL_TYPES.DASHBOARD,   icon: <LayoutDashboardIcon size={22} />, emoji: "⬡" },
-  { type: PANEL_TYPES.DOCS_LIST,   icon: <FileTextIcon size={22} />,        emoji: "📄" },
-  { type: PANEL_TYPES.CANVAS_LIST, icon: <FrameIcon size={22} />,           emoji: "🎨" },
+  { type: PANEL_TYPES.FILES_LIST,  icon: <FolderOpenIcon size={22} />,      emoji: "📁" },
+  { type: PANEL_TYPES.TRASH,       icon: <Trash2Icon size={22} />,          emoji: "🗑️" },
   { type: PANEL_TYPES.AGENT,       icon: <SparklesIcon size={22} />,        emoji: "✨" },
   { type: PANEL_TYPES.WORKFLOW,    icon: <WorkflowIcon size={22} />,        emoji: "🔀" },
   { type: PANEL_TYPES.TRANSLATE,   icon: <Languages size={22} />,           emoji: "🌐" },

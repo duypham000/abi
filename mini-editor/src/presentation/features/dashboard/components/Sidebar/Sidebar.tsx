@@ -39,11 +39,11 @@ export default function Sidebar() {
           <NavLink to="/" end className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
             Dashboard
           </NavLink>
-          <NavLink to="/docs" className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
-            Docs
+          <NavLink to="/files" className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
+            Files
           </NavLink>
-          <NavLink to="/canvas" className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
-            Canvas
+          <NavLink to="/trash" className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
+            Trash
           </NavLink>
           <NavLink to="/translate" className={({ isActive }) => isActive ? "nav-item active" : "nav-item"}>
             Translate

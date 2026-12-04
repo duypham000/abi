@@ -4,7 +4,7 @@ import { useGoldenLayout } from "../golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "../golden/panelRegistry";
 import { useDocs } from "@/presentation/features/docs/hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation } from "@/infrastructure/api/docsApi";
-import type { DocDto } from "@/core/interfaces/docs";
+import { parseDocMetadata, type DocDto } from "@/core/interfaces/docs";
 import {
   getRecent,
   addRecent,
@@ -40,7 +40,13 @@ export function DocsPanel() {
     { skip: !debouncedQuery }
   );
 
-  const displayDocs: DocDto[] = debouncedQuery ? (searchResults ?? []) : docs;
+  const displayDocs: DocDto[] = useMemo(
+    () =>
+      (debouncedQuery ? (searchResults ?? []) : docs).filter(
+        (d) => !parseDocMetadata(d.metadata).deletedAt
+      ),
+    [debouncedQuery, searchResults, docs]
+  );
   const isLoadingDisplay = debouncedQuery ? isSearching : isLoading;
 
   const docTitleById = useMemo(() => {

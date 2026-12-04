@@ -1,5 +1,7 @@
 export const PANEL_TYPES = {
   DASHBOARD: "dashboard",
+  FILES_LIST: "files-list",
+  TRASH: "trash",
   DOCS_LIST: "docs-list",
   DOC_EDITOR: "doc-editor",
   DOC_SYNC_MERGE: "doc-sync-merge",
@@ -22,10 +24,12 @@ export interface PanelState {
 
 export const PANEL_TITLES: Record<PanelType, string> = {
   dashboard: "Dashboard",
-  "docs-list": "Docs",
+  "files-list": "Files",
+  trash: "Trash",
+  "docs-list": "Files",
   "doc-editor": "Document",
   "doc-sync-merge": "Sync Merge",
-  "canvas-list": "Canvas",
+  "canvas-list": "Files",
   "canvas-editor": "Canvas",
   "series-detail": "Series",
   settings: "Settings",
