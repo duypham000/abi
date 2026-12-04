@@ -54,13 +54,14 @@ import {
 } from "@/presentation/features/docs/pages/DocEditorPage/components/ImportModal/ImportModal";
 import { useCanvas } from "@/presentation/features/canvas/hooks/useCanvas";
 import { EMPTY_SCENE } from "@/presentation/features/canvas/hooks/useCanvasEditor";
-import FileList, { TOMO_FILE_DRAG_MIME } from "../../components/FileList/FileList";
+import FileList from "../../components/FileList/FileList";
 import {
   FileContextMenu,
   type FileContextMenuState,
 } from "../../components/FileContextMenu/FileContextMenu";
 import { FolderModal, type FolderModalMode } from "../../components/FolderModal/FolderModal";
 import { useExplorerSelection, type ExplorerClipboard } from "../../hooks/useExplorerSelection";
+import { ROOT_DROP_ID, useFilePointerDrag } from "../../hooks/useFilePointerDrag";
 import { useFolderTree } from "../../hooks/useFolderTree";
 import { useMarqueeSelection } from "../../hooks/useMarqueeSelection";
 import { useTrashCleanup } from "../../hooks/useTrashCleanup";
@@ -102,13 +103,13 @@ export default function FileListPage({
   const [folderModalMode, setFolderModalMode] = useState<FolderModalMode | null>(null);
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<FileContextMenuState | null>(null);
-  const [dropCrumbId, setDropCrumbId] = useState<string | null | undefined>(undefined);
   const [isExternalDragOver, setIsExternalDragOver] = useState(false);
 
   const pageContentRef = useRef<HTMLElement | null>(null);
   const explorerBarRef = useRef<HTMLElement | null>(null);
   const fileListContainerRef = useRef<HTMLDivElement | null>(null);
-  const draggedKeysRef = useRef<string[]>([]);
+  const disabledDropIdsRef = useRef<Set<string>>(new Set());
+  const externalDragDepthRef = useRef(0);
 
   const { openDocPopup } = useDocPopup();
 
@@ -791,20 +792,35 @@ export default function FileListPage({
     [setRenamingKey, renameFolder, updateDoc, updateCanvas]
   );
 
+  const handleDragKeysStart = useCallback(
+    (keys: string[]) => {
+      const disabled = new Set<string>();
+      for (const k of keys) {
+        const it = allItemsByKey.get(k);
+        if (it?.kind === "folder") {
+          for (const id of getDescendantIds(it.id)) disabled.add(id);
+        }
+      }
+      disabledDropIdsRef.current = disabled;
+    },
+    [allItemsByKey, getDescendantIds]
+  );
+
+  const handleDragKeysEnd = useCallback(() => {
+    disabledDropIdsRef.current = new Set();
+  }, []);
+
   const canDropToFolder = useCallback(
     (draggedKeys: string[], targetFolderId: string | null): boolean => {
       if (draggedKeys.length === 0) return false;
-      for (const k of draggedKeys) {
+      if (targetFolderId && disabledDropIdsRef.current.has(targetFolderId)) return false;
+      // Only allow drop if at least one dragged item is not already in targetFolderId
+      return draggedKeys.some((k) => {
         const it = allItemsByKey.get(k);
-        if (!it) continue;
-        if (it.kind === "folder" && targetFolderId) {
-          if (it.id === targetFolderId) return false;
-          if (getDescendantIds(it.id).has(targetFolderId)) return false;
-        }
-      }
-      return true;
+        return it ? it.folderId !== targetFolderId : true;
+      });
     },
-    [allItemsByKey, getDescendantIds]
+    [allItemsByKey]
   );
 
   const handleDropItemsToFolder = useCallback(
@@ -818,6 +834,26 @@ export default function FileListPage({
       });
     },
     [allItemsByKey, moveItemsToFolder, setSelectedKeys]
+  );
+
+  const {
+    dragState,
+    dropTargetFolderId,
+    justFinishedDragRef,
+    handleRowPointerDown,
+  } = useFilePointerDrag({
+    selectedKeys,
+    renamingKey,
+    canDropToFolder,
+    onDragKeysStart: handleDragKeysStart,
+    onDragKeysEnd: handleDragKeysEnd,
+    onDropItemsToFolder: handleDropItemsToFolder,
+    onSpringOpenFolder: (folderId) => setCurrentFolderId(folderId),
+  });
+
+  const draggingKeySet = useMemo(
+    () => (dragState ? new Set(dragState.keys) : new Set<string>()),
+    [dragState]
   );
 
   const handleOpenMoveModalForItem = useCallback(
@@ -1192,24 +1228,29 @@ export default function FileListPage({
         ref={pageContentRef}
         tabIndex={0}
         onKeyDown={handleKeyDown}
-        onDragOver={(e) => {
-          if (
-            e.dataTransfer.types.includes("Files") &&
-            !e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)
-          ) {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            if (!isExternalDragOver) setIsExternalDragOver(true);
+        onDragEnter={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            externalDragDepthRef.current += 1;
+            setIsExternalDragOver(true);
           }
         }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setIsExternalDragOver(false);
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+          }
+        }}
+        onDragLeave={() => {
+          if (externalDragDepthRef.current > 0) {
+            externalDragDepthRef.current -= 1;
+            if (externalDragDepthRef.current === 0) {
+              setIsExternalDragOver(false);
+            }
           }
         }}
         onDrop={(e) => {
+          externalDragDepthRef.current = 0;
           setIsExternalDragOver(false);
-          if (e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
           const droppedFiles = Array.from(e.dataTransfer.files || []);
           if (droppedFiles.length === 0) return;
           e.preventDefault();
@@ -1235,22 +1276,9 @@ export default function FileListPage({
               <ChevronRight size={14} className="files-explorer-breadcrumb__sep" />
               <button
                 type="button"
-                className={`files-explorer-breadcrumb__crumb${currentFolderId === null ? " is-current" : ""}${dropCrumbId === null ? " is-drop-target" : ""}`}
+                data-drop-folder-id={ROOT_DROP_ID}
+                className={`files-explorer-breadcrumb__crumb${currentFolderId === null ? " is-current" : ""}${dropTargetFolderId === null ? " is-drop-target" : ""}`}
                 onClick={() => setCurrentFolderId(null)}
-                onDragOver={(e) => {
-                  if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (dropCrumbId !== null) setDropCrumbId(null);
-                }}
-                onDragLeave={() => setDropCrumbId((prev) => (prev === null ? undefined : prev))}
-                onDrop={(e) => {
-                  if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                  e.preventDefault();
-                  setDropCrumbId(undefined);
-                  const keys = draggedKeysRef.current;
-                  if (keys.length > 0) handleDropItemsToFolder(keys, null);
-                }}
               >
                 Files
               </button>
@@ -1261,28 +1289,9 @@ export default function FileListPage({
                     <ChevronRight size={14} className="files-explorer-breadcrumb__sep" />
                     <button
                       type="button"
-                      className={`files-explorer-breadcrumb__crumb${isLast ? " is-current" : ""}${dropCrumbId === folder.id ? " is-drop-target" : ""}`}
+                      data-drop-folder-id={folder.id}
+                      className={`files-explorer-breadcrumb__crumb${isLast ? " is-current" : ""}${dropTargetFolderId === folder.id ? " is-drop-target" : ""}`}
                       onClick={() => setCurrentFolderId(folder.id)}
-                      onDragOver={(e) => {
-                        if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                        const keys = draggedKeysRef.current;
-                        if (!canDropToFolder(keys, folder.id)) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                        if (dropCrumbId !== folder.id) setDropCrumbId(folder.id);
-                      }}
-                      onDragLeave={() =>
-                        setDropCrumbId((prev) => (prev === folder.id ? undefined : prev))
-                      }
-                      onDrop={(e) => {
-                        if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                        e.preventDefault();
-                        setDropCrumbId(undefined);
-                        const keys = draggedKeysRef.current;
-                        if (keys.length > 0 && canDropToFolder(keys, folder.id)) {
-                          handleDropItemsToFolder(keys, folder.id);
-                        }
-                      }}
                       title={folder.name}
                     >
                       {folder.name}
@@ -1546,10 +1555,16 @@ export default function FileListPage({
           selectedKeys={selectedKeys}
           focusedKey={focusedKey}
           cutKeySet={cutKeySet}
+          draggingKeySet={draggingKeySet}
+          dropTargetFolderId={typeof dropTargetFolderId === "string" ? dropTargetFolderId : null}
           renamingKey={renamingKey}
           onToggleSelect={handleToggleSelect}
-          onRowClick={handleRowClick}
+          onRowClick={(item, e) => {
+            if (justFinishedDragRef.current) return;
+            handleRowClick(item, e);
+          }}
           onRowDoubleClick={handleOpenItem}
+          onRowPointerDown={handleRowPointerDown}
           onRowContextMenu={(item, e) => {
             if (!selectedKeys.has(item.key)) {
               setSelectedKeys(new Set([item.key]));
@@ -1561,9 +1576,6 @@ export default function FileListPage({
           }}
           onCommitRename={(item, newTitle) => void handleCommitRename(item, newTitle)}
           onCancelRename={() => setRenamingKey(null)}
-          onDropItemsToFolder={handleDropItemsToFolder}
-          canDropToFolder={canDropToFolder}
-          draggedKeysRef={draggedKeysRef}
           containerRef={fileListContainerRef}
           marqueeRect={marqueeRect}
           onMarqueePointerDown={handleMarqueePointerDown}
@@ -1580,6 +1592,15 @@ export default function FileListPage({
           onRestoreServer={handleRestoreServerOne}
           restoringKey={restoringKey}
         />
+
+        {dragState && (
+          <div
+            className="file-drag-floating-badge"
+            style={{ left: dragState.x + 14, top: dragState.y + 14 }}
+          >
+            {dragState.label}
+          </div>
+        )}
 
         <FileContextMenu
           menu={contextMenu}

@@ -19,25 +19,23 @@ import type { MarqueeRect } from "../../hooks/useMarqueeSelection";
 import type { FileSortConfig, FileSortField, UnifiedFileItem } from "../../types";
 import "./FileList.scss";
 
-export const TOMO_FILE_DRAG_MIME = "application/x-tomo-file-keys";
-
 interface FileListProps {
   items: UnifiedFileItem[];
   isLoading?: boolean;
   selectedKeys?: Set<string>;
   focusedKey?: string | null;
   cutKeySet?: Set<string>;
+  draggingKeySet?: Set<string>;
+  dropTargetFolderId?: string | null;
   renamingKey?: string | null;
   onToggleSelect?: (key: string) => void;
   onRowClick?: (item: UnifiedFileItem, e: React.MouseEvent) => void;
   onRowDoubleClick?: (item: UnifiedFileItem) => void;
+  onRowPointerDown?: (item: UnifiedFileItem, e: React.PointerEvent<HTMLElement>) => void;
   onRowContextMenu?: (item: UnifiedFileItem, e: React.MouseEvent) => void;
   onEmptyContextMenu?: (e: React.MouseEvent) => void;
   onCommitRename?: (item: UnifiedFileItem, newTitle: string) => void;
   onCancelRename?: () => void;
-  onDropItemsToFolder?: (draggedKeys: string[], targetFolderId: string | null) => void;
-  canDropToFolder?: (draggedKeys: string[], targetFolderId: string) => boolean;
-  draggedKeysRef?: React.MutableRefObject<string[]>;
   containerRef?: React.RefObject<HTMLDivElement | null>;
   marqueeRect?: MarqueeRect | null;
   onMarqueePointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
@@ -82,17 +80,17 @@ export default function FileList({
   selectedKeys,
   focusedKey,
   cutKeySet,
+  draggingKeySet,
+  dropTargetFolderId,
   renamingKey,
   onToggleSelect,
   onRowClick,
   onRowDoubleClick,
+  onRowPointerDown,
   onRowContextMenu,
   onEmptyContextMenu,
   onCommitRename,
   onCancelRename,
-  onDropItemsToFolder,
-  canDropToFolder,
-  draggedKeysRef,
   containerRef,
   marqueeRect,
   onMarqueePointerDown,
@@ -109,7 +107,6 @@ export default function FileList({
 }: FileListProps) {
   const { openDocPopup } = useDocPopup();
   const { isDocOnGit, getDocGitStatus } = useGitTrackedEntities();
-  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -150,53 +147,6 @@ export default function FileList({
   }
 
   const hasCheckbox = Boolean(onToggleSelect);
-
-  const handleRowDragStart = (item: UnifiedFileItem, e: React.DragEvent<HTMLDivElement>) => {
-    const keys =
-      selectedKeys?.has(item.key) && selectedKeys.size > 0
-        ? Array.from(selectedKeys)
-        : [item.key];
-    if (draggedKeysRef) {
-      draggedKeysRef.current = keys;
-    }
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData(TOMO_FILE_DRAG_MIME, JSON.stringify(keys));
-    e.dataTransfer.setData("text/plain", keys.length === 1 ? item.title : `${keys.length} items`);
-
-    // Custom lightweight drag badge
-    const badge = document.createElement("div");
-    badge.className = "file-drag-badge";
-    badge.textContent =
-      keys.length === 1 ? item.title : `Di chuyển ${keys.length} mục`;
-    document.body.appendChild(badge);
-    e.dataTransfer.setDragImage(badge, 14, 14);
-    requestAnimationFrame(() => {
-      badge.remove();
-    });
-  };
-
-  const handleRowDragEnd = () => {
-    setDropTargetFolderId(null);
-    if (draggedKeysRef) {
-      draggedKeysRef.current = [];
-    }
-  };
-
-  const getDraggedKeysFromEvent = (e: React.DragEvent): string[] => {
-    if (draggedKeysRef && draggedKeysRef.current.length > 0) {
-      return draggedKeysRef.current;
-    }
-    try {
-      const raw = e.dataTransfer.getData(TOMO_FILE_DRAG_MIME);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  };
 
   return (
     <div
@@ -264,6 +214,7 @@ export default function FileList({
         const isSelected = Boolean(selectedKeys?.has(item.key));
         const isFocused = focusedKey === item.key;
         const isCut = Boolean(cutKeySet?.has(item.key));
+        const isDragging = Boolean(draggingKeySet?.has(item.key));
         const isRenaming = renamingKey === item.key;
         const isRestoring = restoringKey === item.key;
         const isDropTarget = item.kind === "folder" && dropTargetFolderId === item.id;
@@ -273,18 +224,20 @@ export default function FileList({
           <div
             key={item.key}
             data-file-key={item.key}
-            draggable={!isRenaming}
+            data-drop-folder-id={item.kind === "folder" ? item.id : undefined}
             className={[
               "file-row",
               hasCheckbox && "has-checkbox",
               isSelected && "is-selected",
               isFocused && "is-focused",
               isCut && "is-cut",
+              isDragging && "is-dragging",
               item.kind === "folder" && "is-folder",
               isDropTarget && "is-drop-target",
             ]
               .filter(Boolean)
               .join(" ")}
+            onPointerDown={(e) => onRowPointerDown?.(item, e)}
             onClick={(e) => {
               if (onRowClick) onRowClick(item, e);
               else if (item.kind === "folder") onOpenFolder(item.id);
@@ -296,45 +249,6 @@ export default function FileList({
               e.stopPropagation();
               onRowContextMenu(item, e);
             }}
-            onDragStart={(e) => handleRowDragStart(item, e)}
-            onDragEnd={handleRowDragEnd}
-            onDragOver={
-              item.kind === "folder"
-                ? (e) => {
-                    if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                    const keys = getDraggedKeysFromEvent(e);
-                    if (canDropToFolder && !canDropToFolder(keys, item.id)) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                    if (dropTargetFolderId !== item.id) {
-                      setDropTargetFolderId(item.id);
-                    }
-                  }
-                : undefined
-            }
-            onDragLeave={
-              item.kind === "folder"
-                ? (e) => {
-                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                      setDropTargetFolderId((prev) => (prev === item.id ? null : prev));
-                    }
-                  }
-                : undefined
-            }
-            onDrop={
-              item.kind === "folder"
-                ? (e) => {
-                    if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDropTargetFolderId(null);
-                    const keys = getDraggedKeysFromEvent(e);
-                    if (keys.length > 0 && (!canDropToFolder || canDropToFolder(keys, item.id))) {
-                      onDropItemsToFolder?.(keys, item.id);
-                    }
-                  }
-                : undefined
-            }
           >
             {hasCheckbox && (
               <input
