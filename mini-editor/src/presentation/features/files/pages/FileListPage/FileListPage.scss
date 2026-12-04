@@ -4,6 +4,19 @@
   margin: 0 auto;
   container-type: inline-size;
   --doc-list-sticky-top: calc(var(--docs-explorer-bar-height, 138px) - 24px);
+  outline: none;
+
+  &.is-external-drag-over {
+    outline: 2px dashed #6c6cff;
+    outline-offset: 4px;
+    border-radius: 10px;
+  }
+}
+
+.files-explorer-breadcrumb__crumb.is-drop-target {
+  background: rgba(108, 108, 255, 0.18);
+  color: #6c6cff;
+  outline: 1.5px dashed #6c6cff;
 }
 
 @media (max-width: 767px) {

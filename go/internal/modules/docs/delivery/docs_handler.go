@@ -135,7 +135,9 @@ func (h *DocsHandler) ListDocs(c *gin.Context) {
 		parentID = &p
 	}
 
-	res, err := h.docsService.ListDocs(c.Request.Context(), userID, parentID, page, pageSize, search)
+	includeContent := c.Query("include_content") != "false" && c.Query("summary") != "true"
+
+	res, err := h.docsService.ListDocsWithOptions(c.Request.Context(), userID, parentID, page, pageSize, search, includeContent)
 	if err != nil {
 		response.InternalServerError(c, "Failed to list documents", err)
 		return
@@ -166,4 +168,42 @@ func (h *DocsHandler) GetRevisions(c *gin.Context) {
 	}
 
 	response.OK(c, "Document revisions retrieved", revs)
+}
+
+func (h *DocsHandler) BatchMoveDocs(c *gin.Context) {
+	userIDVal, _ := c.Get(security.CtxUserID)
+	userID, _ := userIDVal.(string)
+
+	var req dto.BatchMoveDocsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid batch move request", err)
+		return
+	}
+
+	affected, err := h.docsService.BatchMoveDocs(c.Request.Context(), userID, req.IDs, req.ParentID)
+	if err != nil {
+		response.InternalServerError(c, "Failed to batch move documents", err)
+		return
+	}
+
+	response.OK(c, "Documents moved successfully", dto.BatchActionResponse{Affected: affected})
+}
+
+func (h *DocsHandler) BatchDeleteDocs(c *gin.Context) {
+	userIDVal, _ := c.Get(security.CtxUserID)
+	userID, _ := userIDVal.(string)
+
+	var req dto.BatchDeleteDocsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid batch delete request", err)
+		return
+	}
+
+	affected, err := h.docsService.BatchDeleteDocs(c.Request.Context(), userID, req.IDs)
+	if err != nil {
+		response.InternalServerError(c, "Failed to batch delete documents", err)
+		return
+	}
+
+	response.OK(c, "Documents deleted successfully", dto.BatchActionResponse{Affected: affected})
 }

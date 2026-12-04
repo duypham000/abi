@@ -119,6 +119,45 @@ func (mm *ManifestManager) UpdateItem(repoPath string, item domain.ManifestItem)
 	return mm.writeManifestNoLock(repoPath, m)
 }
 
+func (mm *ManifestManager) UpdateItemsBatch(repoPath string, items []domain.ManifestItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+
+	p := mm.getManifestPath(repoPath)
+	m := &domain.WorkspaceManifest{
+		Version: "1.0",
+		Items:   []domain.ManifestItem{},
+	}
+	if data, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(data, m)
+	}
+
+	indexByPath := make(map[string]int, len(m.Items))
+	for i, it := range m.Items {
+		indexByPath[it.Path] = i
+	}
+
+	now := time.Now()
+	for _, item := range items {
+		normalizedPath := filepath.ToSlash(filepath.Clean(item.Path))
+		item.Path = normalizedPath
+		if item.UpdatedAt.IsZero() {
+			item.UpdatedAt = now
+		}
+		if idx, exists := indexByPath[normalizedPath]; exists {
+			m.Items[idx] = item
+		} else {
+			indexByPath[normalizedPath] = len(m.Items)
+			m.Items = append(m.Items, item)
+		}
+	}
+
+	return mm.writeManifestNoLock(repoPath, m)
+}
+
 func (mm *ManifestManager) RemoveItem(repoPath, relPath string) error {
 	mm.mu.Lock()
 	defer mm.mu.Unlock()

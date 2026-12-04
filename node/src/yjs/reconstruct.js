@@ -94,10 +94,26 @@ export function startReconstructServer({ baseUrl, sharedSecret, port }) {
           let previewText = ''
           let canvasElementCount = 0
 
+          const docFragment = ydoc.getXmlFragment('document-store')
           const contentText = ydoc.getText('content')
           const elementsMap = ydoc.getMap('elements')
 
-          if (contentText && contentText.toString().length > 0) {
+          if (docFragment && docFragment.length > 0) {
+            type = 'document'
+            const parts = []
+            const collect = (node) => {
+              if (node instanceof Y.XmlText) {
+                const t = node.toString()
+                if (t) parts.push(t)
+              } else if (node && typeof node.toArray === 'function') {
+                for (const c of node.toArray()) collect(c)
+              }
+            }
+            collect(docFragment)
+            const fullText = parts.join(' ').replace(/\s+/g, ' ').trim()
+            textLength = fullText.length
+            previewText = fullText.substring(0, 200)
+          } else if (contentText && contentText.toString().length > 0) {
             type = 'document'
             const fullText = contentText.toString()
             textLength = fullText.length

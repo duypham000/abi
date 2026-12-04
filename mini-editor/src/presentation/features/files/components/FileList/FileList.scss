@@ -1,10 +1,36 @@
 .file-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-color, #e4e4e7);
   border-radius: 10px;
   background: var(--card-bg, #ffffff);
   overflow: clip;
+  user-select: none;
+}
+
+.file-marquee-box {
+  position: absolute;
+  z-index: 25;
+  pointer-events: none;
+  border: 1.5px solid #6c6cff;
+  background: rgba(108, 108, 255, 0.14);
+  border-radius: 4px;
+}
+
+.file-drag-badge {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #6c6cff;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(108, 108, 255, 0.35);
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 .file-explorer-header {
@@ -104,11 +130,44 @@
   }
 
   &.is-selected {
-    background: rgba(108, 108, 255, 0.08);
+    background: rgba(108, 108, 255, 0.1);
 
     .file-row-actions {
       opacity: 1;
     }
+  }
+
+  &.is-focused {
+    outline: 1.5px solid rgba(108, 108, 255, 0.65);
+    outline-offset: -1.5px;
+  }
+
+  &.is-cut {
+    opacity: 0.5;
+  }
+
+  &.is-drop-target {
+    background: rgba(108, 108, 255, 0.16);
+    outline: 2px dashed #6c6cff;
+    outline-offset: -2px;
+  }
+}
+
+.file-row-rename-input {
+  width: 100%;
+  min-width: 140px;
+  padding: 2px 6px;
+  border: 1.5px solid #6c6cff;
+  border-radius: 5px;
+  background: var(--card-bg, #ffffff);
+  color: var(--fg, #18181b);
+  font-size: 0.875rem;
+  font-weight: 500;
+  outline: none;
+
+  .theme-dark & {
+    background: #18181b;
+    color: #fafafa;
   }
 }
 

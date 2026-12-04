@@ -109,6 +109,28 @@ async function verifyToken(token) {
   }
 }
 
+const PERM_CACHE_TTL_MS = 30_000
+const PERM_CACHE_MAX_SIZE = 2000
+const permCache = new Map()
+
+function getCachedPerm(key) {
+  const entry = permCache.get(key)
+  if (!entry) return null
+  if (Date.now() > entry.expiresAt) {
+    permCache.delete(key)
+    return null
+  }
+  return entry.hasWriteAccess
+}
+
+function setCachedPerm(key, hasWriteAccess) {
+  if (permCache.size >= PERM_CACHE_MAX_SIZE) {
+    const firstKey = permCache.keys().next().value
+    if (firstKey !== undefined) permCache.delete(firstKey)
+  }
+  permCache.set(key, { hasWriteAccess, expiresAt: Date.now() + PERM_CACHE_TTL_MS })
+}
+
 const checkAuth = async (req) => {
   const room = extractRoom(req)
   if (!room) {
@@ -131,18 +153,25 @@ const checkAuth = async (req) => {
   let hasWriteAccess = accessMode === 'write' || accessMode === 'rw'
 
   if (checkPermCallbackUrl && userid) {
-    try {
-      const base = checkPermCallbackUrl.replace(/\/+$/, '')
-      const permUrl = `${base}/${room}/${encodeURIComponent(userid)}`
-      const res = await fetch(permUrl)
-      if (res.ok) {
-        const perm = await res.json()
-        if (perm && perm.yaccess != null) {
-          hasWriteAccess = perm.yaccess === 'rw'
+    const cacheKey = `${room}:${userid}`
+    const cached = getCachedPerm(cacheKey)
+    if (cached !== null) {
+      hasWriteAccess = cached
+    } else {
+      try {
+        const base = checkPermCallbackUrl.replace(/\/+$/, '')
+        const permUrl = `${base}/${room}/${encodeURIComponent(userid)}`
+        const res = await fetch(permUrl, { signal: AbortSignal.timeout(1500) })
+        if (res.ok) {
+          const perm = await res.json()
+          if (perm && perm.yaccess != null) {
+            hasWriteAccess = perm.yaccess === 'rw'
+            setCachedPerm(cacheKey, hasWriteAccess)
+          }
         }
+      } catch (e) {
+        // Keep mode from token if callback endpoint is unreachable or timed out
       }
-    } catch (e) {
-      // Keep mode from token if callback endpoint is unreachable
     }
   }
 

@@ -68,6 +68,8 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 		protected.Use(security.AuthMiddleware(jwtManager))
 		{
 			protected.POST("", m.DocsHandler.CreateDoc)
+			protected.POST("/batch/move", m.DocsHandler.BatchMoveDocs)
+			protected.POST("/batch/delete", m.DocsHandler.BatchDeleteDocs)
 			protected.POST("/sync-from-git", m.DocsHandler.SyncFromGit)
 			protected.POST("/sync/push", m.DocsHandler.SyncPushLocal)
 			protected.GET("/sync/pull", m.DocsHandler.SyncPullRemote)
@@ -88,6 +90,8 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 	canvasGroup.Use(security.AuthMiddleware(jwtManager))
 	{
 		canvasGroup.POST("", m.CanvasHandler.CreateCanvas)
+		canvasGroup.POST("/batch/metadata", m.CanvasHandler.BatchUpdateMetadata)
+		canvasGroup.POST("/batch/delete", m.CanvasHandler.BatchDeleteCanvases)
 		canvasGroup.GET("", m.CanvasHandler.ListCanvases)
 		canvasGroup.GET("/list", m.CanvasHandler.ListCanvases)
 		canvasGroup.GET("/search", m.CanvasHandler.ListCanvases)

@@ -876,6 +876,89 @@ export const docsApi = baseApi.injectEndpoints({
       }),
       transformResponse: (res: any) => res.data ?? res,
     }),
+    batchMoveDocs: builder.mutation<
+      { affected: number },
+      { items: { id: number; body: DocRequest }[]; targetFolderId: string | null }
+    >({
+      queryFn: async ({ items, targetFolderId }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (items.length === 0) return { data: { affected: 0 } };
+        const backendUuids: string[] = [];
+        if (isTauri()) {
+          const updated = await Promise.all(
+            items.map(async ({ id, body }) => {
+              bumpDocEpoch(id);
+              try {
+                return await updateDocInSqlite(id, body);
+              } catch {
+                return null;
+              }
+            })
+          );
+          for (const d of updated) {
+            if (d?.backendUuid) backendUuids.push(d.backendUuid);
+          }
+        } else {
+          for (const it of items) {
+            if (it.body.backendUuid) backendUuids.push(it.body.backendUuid);
+            else backendUuids.push(String(it.id));
+          }
+        }
+
+        if (backendUuids.length > 0) {
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token") {
+              await fetchWithBaseQuery({
+                url: "/docs/batch/move",
+                method: "POST",
+                body: { ids: backendUuids, parent_id: targetFolderId },
+              });
+            }
+          } catch {
+            // Local SQLite already updated; outbox/sync will reconcile
+          }
+        }
+        return { data: { affected: items.length } };
+      },
+      invalidatesTags: ["Doc"],
+    }),
+    batchDeleteDocs: builder.mutation<
+      { affected: number },
+      { ids: number[]; backendUuids?: string[]; scope?: DeleteScope }
+    >({
+      queryFn: async ({ ids, backendUuids = [], scope = "both" }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (ids.length === 0) return { data: { affected: 0 } };
+        if (isTauri() && (scope === "local" || scope === "both")) {
+          await Promise.all(
+            ids.map(async (id) => {
+              bumpDocEpoch(id);
+              try {
+                await deleteDocFromSqlite(id);
+              } catch {
+                // ignore individual missing rows
+              }
+            })
+          );
+        }
+        if (scope === "server" || scope === "both") {
+          const remoteIds = backendUuids.length > 0 ? backendUuids : ids.map(String);
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token" && remoteIds.length > 0) {
+              await fetchWithBaseQuery({
+                url: "/docs/batch/delete",
+                method: "POST",
+                body: { ids: remoteIds },
+              });
+            }
+          } catch {
+            // ignore offline error
+          }
+        }
+        return { data: { affected: ids.length } };
+      },
+      invalidatesTags: ["Doc"],
+    }),
   }),
   overrideExisting: false,
 });
@@ -905,4 +988,6 @@ export const {
   useLazySyncPullRemoteQuery,
   useRestoreDocsFromServerMutation,
   useGetYjsTokenQuery,
+  useBatchMoveDocsMutation,
+  useBatchDeleteDocsMutation,
 } = docsApi;

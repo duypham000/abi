@@ -31,20 +31,22 @@ import {
 import {
   parseCanvasMetadata,
   serializeCanvasMetadata,
-  type CanvasDto,
 } from "@/core/interfaces/canvas";
 import {
+  useBatchMoveDocsMutation,
   useCreateDocMutation,
   useRestoreDocsFromServerMutation,
   useSearchDocsQuery,
   useUpdateDocMutation,
 } from "@/infrastructure/api/docsApi";
 import {
+  useBatchUpdateCanvasesMetadataMutation,
   useRestoreCanvasesFromServerMutation,
   useUpdateCanvasMutation,
 } from "@/infrastructure/api/canvasApi";
 import { useDocs } from "@/presentation/features/docs/hooks/useDocs";
 import { addRecent } from "@/presentation/features/docs/utils/recentDocs";
+import { useDocPopup } from "@/presentation/hooks/useDocPopup";
 import {
   ImportModal,
   type ImportFormat,
@@ -52,9 +54,15 @@ import {
 } from "@/presentation/features/docs/pages/DocEditorPage/components/ImportModal/ImportModal";
 import { useCanvas } from "@/presentation/features/canvas/hooks/useCanvas";
 import { EMPTY_SCENE } from "@/presentation/features/canvas/hooks/useCanvasEditor";
-import FileList from "../../components/FileList/FileList";
+import FileList, { TOMO_FILE_DRAG_MIME } from "../../components/FileList/FileList";
+import {
+  FileContextMenu,
+  type FileContextMenuState,
+} from "../../components/FileContextMenu/FileContextMenu";
 import { FolderModal, type FolderModalMode } from "../../components/FolderModal/FolderModal";
+import { useExplorerSelection, type ExplorerClipboard } from "../../hooks/useExplorerSelection";
 import { useFolderTree } from "../../hooks/useFolderTree";
+import { useMarqueeSelection } from "../../hooks/useMarqueeSelection";
 import { useTrashCleanup } from "../../hooks/useTrashCleanup";
 import type {
   FileSortConfig,
@@ -92,11 +100,17 @@ export default function FileListPage({
 
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [folderModalMode, setFolderModalMode] = useState<FolderModalMode | null>(null);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<FileContextMenuState | null>(null);
+  const [dropCrumbId, setDropCrumbId] = useState<string | null | undefined>(undefined);
+  const [isExternalDragOver, setIsExternalDragOver] = useState(false);
 
   const pageContentRef = useRef<HTMLElement | null>(null);
   const explorerBarRef = useRef<HTMLElement | null>(null);
+  const fileListContainerRef = useRef<HTMLDivElement | null>(null);
+  const draggedKeysRef = useRef<string[]>([]);
+
+  const { openDocPopup } = useDocPopup();
 
   const {
     activeFolders,
@@ -108,7 +122,7 @@ export default function FileListPage({
     getDescendantIds,
     createFolder,
     renameFolder,
-    moveFolder,
+    moveFoldersBatch,
     softDeleteFolder,
   } = useFolderTree();
 
@@ -123,7 +137,9 @@ export default function FileListPage({
 
   const [createDoc] = useCreateDocMutation();
   const [updateDoc] = useUpdateDocMutation();
+  const [batchMoveDocs] = useBatchMoveDocsMutation();
   const [updateCanvas] = useUpdateCanvasMutation();
+  const [batchUpdateCanvasesMetadata] = useBatchUpdateCanvasesMetadataMutation();
   const [restoreDocs, { isLoading: isRestoringDocs }] = useRestoreDocsFromServerMutation();
   const [restoreCanvases, { isLoading: isRestoringCanvases }] = useRestoreCanvasesFromServerMutation();
   const isRestoringBulk = isRestoringDocs || isRestoringCanvases;
@@ -167,21 +183,33 @@ export default function FileListPage({
     return () => ro.disconnect();
   }, []);
 
+  const docMetaById = useMemo(() => {
+    const map = new Map<number, ReturnType<typeof parseDocMetadata>>();
+    for (const d of docs) map.set(d.id, parseDocMetadata(d.metadata));
+    return map;
+  }, [docs]);
+
+  const canvasMetaById = useMemo(() => {
+    const map = new Map<number, ReturnType<typeof parseCanvasMetadata>>();
+    for (const c of canvases) map.set(c.id, parseCanvasMetadata(c.metadata));
+    return map;
+  }, [canvases]);
+
   const activeDocs = useMemo(
-    () => docs.filter((d) => !parseDocMetadata(d.metadata).deletedAt),
-    [docs]
+    () => docs.filter((d) => !docMetaById.get(d.id)?.deletedAt),
+    [docs, docMetaById]
   );
 
   const activeCanvases = useMemo(
-    () => canvases.filter((c) => !parseCanvasMetadata(c.metadata).deletedAt),
-    [canvases]
+    () => canvases.filter((c) => !canvasMetaById.get(c.id)?.deletedAt),
+    [canvases, canvasMetaById]
   );
 
   const trashCount = useMemo(() => {
-    const td = docs.filter((d) => Boolean(parseDocMetadata(d.metadata).deletedAt)).length;
-    const tc = canvases.filter((c) => Boolean(parseCanvasMetadata(c.metadata).deletedAt)).length;
+    const td = docs.length - activeDocs.length;
+    const tc = canvases.length - activeCanvases.length;
     return trashedFolders.length + td + tc;
-  }, [trashedFolders, docs, canvases]);
+  }, [trashedFolders.length, docs.length, activeDocs.length, canvases.length, activeCanvases.length]);
 
   const folderChildCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -191,19 +219,19 @@ export default function FileListPage({
       }
     }
     for (const d of activeDocs) {
-      const fid = parseDocMetadata(d.metadata).folderId;
+      const fid = docMetaById.get(d.id)?.folderId;
       if (fid && activeFolderById.has(fid)) {
         map.set(fid, (map.get(fid) ?? 0) + 1);
       }
     }
     for (const c of activeCanvases) {
-      const fid = parseCanvasMetadata(c.metadata).folderId;
+      const fid = canvasMetaById.get(c.id)?.folderId;
       if (fid && activeFolderById.has(fid)) {
         map.set(fid, (map.get(fid) ?? 0) + 1);
       }
     }
     return map;
-  }, [activeFolders, activeFolderById, activeDocs, activeCanvases]);
+  }, [activeFolders, activeFolderById, activeDocs, activeCanvases, docMetaById, canvasMetaById]);
 
   const breadcrumbs = useMemo(() => getBreadcrumbs(currentFolderId), [getBreadcrumbs, currentFolderId]);
 
@@ -250,7 +278,7 @@ export default function FileListPage({
         ? []
         : baseDocs
             .filter((d) => {
-              const meta = parseDocMetadata(d.metadata);
+              const meta = docMetaById.get(d.id) ?? parseDocMetadata(d.metadata);
               const fid = normalizeFolderId(meta.folderId);
               if (!isGlobalSearch && fid !== currentFolderId) return false;
               if (statusFilter === "published" && d.status !== 1) return false;
@@ -259,7 +287,7 @@ export default function FileListPage({
               return true;
             })
             .map((d) => {
-              const meta = parseDocMetadata(d.metadata);
+              const meta = docMetaById.get(d.id) ?? parseDocMetadata(d.metadata);
               return {
                 kind: "doc",
                 key: `doc:${d.id}`,
@@ -278,7 +306,7 @@ export default function FileListPage({
         ? []
         : activeCanvases
             .filter((c) => {
-              const meta = parseCanvasMetadata(c.metadata);
+              const meta = canvasMetaById.get(c.id) ?? parseCanvasMetadata(c.metadata);
               const fid = normalizeFolderId(meta.folderId);
               if (!isGlobalSearch && fid !== currentFolderId) return false;
               if (statusFilter === "published" && c.status !== 1) return false;
@@ -289,7 +317,7 @@ export default function FileListPage({
               return true;
             })
             .map((c) => {
-              const meta = parseCanvasMetadata(c.metadata);
+              const meta = canvasMetaById.get(c.id) ?? parseCanvasMetadata(c.metadata);
               return {
                 kind: "canvas",
                 key: `canvas:${c.id}`,
@@ -344,22 +372,354 @@ export default function FileListPage({
     searchDocResults,
     activeDocs,
     activeCanvases,
+    docMetaById,
+    canvasMetaById,
     sortConfig,
     normalizeFolderId,
   ]);
 
-  const itemByKey = useMemo(() => {
-    const map = new Map<string, UnifiedFileItem>();
-    for (const item of displayItems) map.set(item.key, item);
-    return map;
-  }, [displayItems]);
+  const handleOpenItem = useCallback(
+    (item: UnifiedFileItem) => {
+      if (item.kind === "folder") {
+        setCurrentFolderId(item.id);
+        return;
+      }
+      if (item.kind === "doc") {
+        if (layout) {
+          openPanel(PANEL_TYPES.DOC_EDITOR, { id: item.id }, { title: item.title || "Untitled", singleton: true });
+        } else {
+          navigate(`/docs/${item.id}`);
+        }
+        return;
+      }
+      if (layout) {
+        openPanel(
+          PANEL_TYPES.CANVAS_EDITOR,
+          { id: item.id },
+          { title: item.title || "Untitled Canvas", singleton: true }
+        );
+      } else {
+        navigate(`/canvas/${item.id}`);
+      }
+    },
+    [layout, openPanel, navigate]
+  );
 
-  useEffect(() => {
-    setSelectedKeys((prev) => {
-      const next = new Set(Array.from(prev).filter((k) => itemByKey.has(k)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [itemByKey]);
+  const handleNavigateUp = useCallback(() => {
+    if (!currentFolderId) return;
+    const curr = activeFolderById.get(currentFolderId);
+    setCurrentFolderId(curr?.parentId ?? null);
+  }, [currentFolderId, activeFolderById]);
+
+  const moveItemsToFolder = useCallback(
+    async (itemsToMove: UnifiedFileItem[], targetFolderId: string | null) => {
+      const folderIds: string[] = [];
+      const docItems: { id: number; body: Parameters<typeof updateDoc>[0]["body"] }[] = [];
+      const canvasItems: { id: number; body: Parameters<typeof updateCanvas>[0]["body"] }[] = [];
+
+      for (const item of itemsToMove) {
+        if (item.kind === "folder") {
+          if (item.id === targetFolderId) continue;
+          const desc = getDescendantIds(item.id);
+          if (targetFolderId && desc.has(targetFolderId)) continue;
+          if (item.folderId !== targetFolderId) folderIds.push(item.id);
+        } else if (item.kind === "doc") {
+          const meta = docMetaById.get(item.id) ?? parseDocMetadata(item.doc.metadata);
+          if (meta.folderId === targetFolderId) continue;
+          docItems.push({
+            id: item.doc.id,
+            body: {
+              title: item.doc.title,
+              content: item.doc.content,
+              plainText: item.doc.plainText,
+              metadata: serializeDocMetadata({ ...meta, folderId: targetFolderId }),
+              lastSync: item.doc.lastSync,
+              status: item.doc.status,
+              yjsState: item.doc.yjsState,
+              backendUuid: item.doc.backendUuid,
+              slug: item.doc.slug,
+            },
+          });
+        } else {
+          const meta = canvasMetaById.get(item.id) ?? parseCanvasMetadata(item.canvas.metadata);
+          if (meta.folderId === targetFolderId) continue;
+          canvasItems.push({
+            id: item.canvas.id,
+            body: {
+              title: item.canvas.title,
+              scene: item.canvas.scene,
+              metadata: serializeCanvasMetadata({ ...meta, folderId: targetFolderId }),
+              lastSync: item.canvas.lastSync,
+              status: item.canvas.status,
+              backendUuid: item.canvas.backendUuid,
+              slug: item.canvas.slug,
+            },
+          });
+        }
+      }
+
+      const ops: Promise<unknown>[] = [];
+      if (folderIds.length > 0) ops.push(moveFoldersBatch(folderIds, targetFolderId));
+      if (docItems.length > 0) ops.push(batchMoveDocs({ items: docItems, targetFolderId }).unwrap());
+      if (canvasItems.length > 0) ops.push(batchUpdateCanvasesMetadata({ items: canvasItems }).unwrap());
+      if (ops.length === 0) return;
+
+      await Promise.all(ops);
+      const movedCount = folderIds.length + docItems.length + canvasItems.length;
+      message.success(`Đã di chuyển ${movedCount} mục`);
+    },
+    [
+      getDescendantIds,
+      docMetaById,
+      canvasMetaById,
+      moveFoldersBatch,
+      batchMoveDocs,
+      batchUpdateCanvasesMetadata,
+    ]
+  );
+
+  const moveItemsToTrash = useCallback(
+    async (itemsToTrash: UnifiedFileItem[]) => {
+      const ts = new Date().toISOString();
+      const folderSubtreeIds = new Set<string>();
+      const docItems: { id: number; body: Parameters<typeof updateDoc>[0]["body"] }[] = [];
+      const canvasItems: { id: number; body: Parameters<typeof updateCanvas>[0]["body"] }[] = [];
+
+      for (const item of itemsToTrash) {
+        if (item.kind === "folder") {
+          const ids = await softDeleteFolder(item.id);
+          for (const fid of ids) folderSubtreeIds.add(fid);
+        } else if (item.kind === "doc") {
+          const meta = docMetaById.get(item.id) ?? parseDocMetadata(item.doc.metadata);
+          docItems.push({
+            id: item.doc.id,
+            body: {
+              title: item.doc.title,
+              content: item.doc.content,
+              plainText: item.doc.plainText,
+              metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
+              lastSync: item.doc.lastSync,
+              status: item.doc.status,
+              yjsState: item.doc.yjsState,
+              backendUuid: item.doc.backendUuid,
+              slug: item.doc.slug,
+            },
+          });
+        } else {
+          const meta = canvasMetaById.get(item.id) ?? parseCanvasMetadata(item.canvas.metadata);
+          canvasItems.push({
+            id: item.canvas.id,
+            body: {
+              title: item.canvas.title,
+              scene: item.canvas.scene,
+              metadata: serializeCanvasMetadata({ ...meta, deletedAt: ts }),
+              lastSync: item.canvas.lastSync,
+              status: item.canvas.status,
+              backendUuid: item.canvas.backendUuid,
+              slug: item.canvas.slug,
+            },
+          });
+        }
+      }
+
+      if (folderSubtreeIds.size > 0) {
+        for (const d of activeDocs) {
+          const meta = docMetaById.get(d.id) ?? parseDocMetadata(d.metadata);
+          if (meta.folderId && folderSubtreeIds.has(meta.folderId)) {
+            docItems.push({
+              id: d.id,
+              body: {
+                title: d.title,
+                content: d.content,
+                plainText: d.plainText,
+                metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
+                lastSync: d.lastSync,
+                status: d.status,
+                yjsState: d.yjsState,
+                backendUuid: d.backendUuid,
+                slug: d.slug,
+              },
+            });
+          }
+        }
+        for (const c of activeCanvases) {
+          const meta = canvasMetaById.get(c.id) ?? parseCanvasMetadata(c.metadata);
+          if (meta.folderId && folderSubtreeIds.has(meta.folderId)) {
+            canvasItems.push({
+              id: c.id,
+              body: {
+                title: c.title,
+                scene: c.scene,
+                metadata: serializeCanvasMetadata({ ...meta, deletedAt: ts }),
+                lastSync: c.lastSync,
+                status: c.status,
+                backendUuid: c.backendUuid,
+                slug: c.slug,
+              },
+            });
+          }
+        }
+      }
+
+      const ops: Promise<unknown>[] = [];
+      if (docItems.length > 0) {
+        ops.push(batchMoveDocs({ items: docItems, targetFolderId: currentFolderId }).unwrap());
+      }
+      if (canvasItems.length > 0) {
+        ops.push(batchUpdateCanvasesMetadata({ items: canvasItems }).unwrap());
+      }
+      if (ops.length > 0) await Promise.all(ops);
+
+      message.success(`Đã chuyển ${itemsToTrash.length} mục vào Thùng rác`);
+    },
+    [
+      softDeleteFolder,
+      docMetaById,
+      canvasMetaById,
+      activeDocs,
+      activeCanvases,
+      batchMoveDocs,
+      batchUpdateCanvasesMetadata,
+      currentFolderId,
+    ]
+  );
+
+  const allItemsByKey = useMemo(() => {
+    const map = new Map<string, UnifiedFileItem>();
+    for (const f of activeFolders) {
+      map.set(`folder:${f.id}`, {
+        kind: "folder",
+        key: `folder:${f.id}`,
+        id: f.id,
+        title: f.name,
+        folderId: normalizeFolderId(f.parentId),
+        updatedAt: f.updatedAt,
+        childCount: folderChildCountMap.get(f.id) ?? 0,
+        folder: f,
+      });
+    }
+    for (const d of activeDocs) {
+      const meta = docMetaById.get(d.id) ?? parseDocMetadata(d.metadata);
+      map.set(`doc:${d.id}`, {
+        kind: "doc",
+        key: `doc:${d.id}`,
+        id: d.id,
+        title: d.title || "Untitled",
+        folderId: normalizeFolderId(meta.folderId),
+        status: d.status === 1 ? 1 : 0,
+        updatedAt: d.updatedAt || d.lastSync || null,
+        doc: d,
+      });
+    }
+    for (const c of activeCanvases) {
+      const meta = canvasMetaById.get(c.id) ?? parseCanvasMetadata(c.metadata);
+      map.set(`canvas:${c.id}`, {
+        kind: "canvas",
+        key: `canvas:${c.id}`,
+        id: c.id,
+        title: c.title || "Untitled Canvas",
+        folderId: normalizeFolderId(meta.folderId),
+        status: c.status === 1 ? 1 : 0,
+        updatedAt: c.updatedAt || c.lastSync || null,
+        canvas: c,
+      });
+    }
+    return map;
+  }, [activeFolders, activeDocs, activeCanvases, normalizeFolderId, folderChildCountMap, docMetaById, canvasMetaById]);
+
+  const handlePasteItems = useCallback(
+    async (clip: ExplorerClipboard) => {
+      const clipItems = clip.keys
+        .map((k) => allItemsByKey.get(k))
+        .filter((i): i is UnifiedFileItem => Boolean(i));
+      if (clipItems.length === 0) return;
+
+      if (clip.mode === "cut") {
+        await moveItemsToFolder(clipItems, currentFolderId);
+        return;
+      }
+
+      // Copy mode: duplicate docs & canvases into currentFolderId
+      let copied = 0;
+      for (const item of clipItems) {
+        if (item.kind === "doc") {
+          const meta = docMetaById.get(item.id) ?? parseDocMetadata(item.doc.metadata);
+          await createDoc({
+            title: `${item.title} (Copy)`,
+            content: item.doc.content,
+            plainText: item.doc.plainText,
+            metadata: serializeDocMetadata({ ...meta, folderId: currentFolderId }),
+            lastSync: null,
+            status: item.doc.status,
+          }).unwrap();
+          copied++;
+        } else if (item.kind === "canvas") {
+          const meta = canvasMetaById.get(item.id) ?? parseCanvasMetadata(item.canvas.metadata);
+          await createCanvas({
+            title: `${item.title} (Copy)`,
+            scene: item.canvas.scene,
+            metadata: serializeCanvasMetadata({ ...meta, folderId: currentFolderId }),
+            lastSync: null,
+            status: item.canvas.status,
+          });
+          copied++;
+        }
+      }
+      if (copied > 0) {
+        message.success(`Đã sao chép ${copied} mục`);
+      } else {
+        message.info("Chỉ hỗ trợ sao chép Doc và Canvas (dùng Ctrl+X để di chuyển thư mục).");
+      }
+    },
+    [allItemsByKey, moveItemsToFolder, currentFolderId, docMetaById, canvasMetaById, createDoc, createCanvas]
+  );
+
+  const {
+    selectedKeys,
+    setSelectedKeys,
+    focusedKey,
+    renamingKey,
+    setRenamingKey,
+    clipboard,
+    cutKeySet,
+    itemByKey,
+    handleRowClick,
+    handleToggleSelect,
+    handleSelectAll,
+    handleClearSelection,
+    copyToClipboard,
+    clearClipboard,
+    handleKeyDown,
+  } = useExplorerSelection({
+    items: displayItems,
+    onOpenItem: handleOpenItem,
+    onNavigateUp: handleNavigateUp,
+    onTrashItems: (itemsToTrash) => {
+      void moveItemsToTrash(itemsToTrash).then(() => setSelectedKeys(new Set()));
+    },
+    onPasteItems: (clip) => {
+      void handlePasteItems(clip).then(() => {
+        if (clip.mode === "cut") clearClipboard();
+      });
+    },
+  });
+
+  const handleMarqueeSelection = useCallback(
+    (keys: Set<string>, additive: boolean) => {
+      if (!additive) {
+        setSelectedKeys(keys);
+      } else {
+        setSelectedKeys((prev) => new Set([...prev, ...keys]));
+      }
+    },
+    [setSelectedKeys]
+  );
+
+  const { marqueeRect, handleMarqueePointerDown } = useMarqueeSelection({
+    containerRef: fileListContainerRef,
+    disabled: renamingKey !== null,
+    onSelectionChange: handleMarqueeSelection,
+  });
 
   const handleSortChange = useCallback(
     (field: FileSortField) => {
@@ -378,83 +738,30 @@ export default function FileListPage({
     [sortConfig, setSortConfig]
   );
 
-  const handleToggleSelect = useCallback((key: string) => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
   const allSelected = displayItems.length > 0 && displayItems.every((i) => selectedKeys.has(i.key));
 
   const handleToggleSelectAll = useCallback(() => {
     if (allSelected) {
-      setSelectedKeys(new Set());
+      handleClearSelection();
     } else {
-      setSelectedKeys(new Set(displayItems.map((i) => i.key)));
+      handleSelectAll();
     }
-  }, [allSelected, displayItems]);
+  }, [allSelected, handleClearSelection, handleSelectAll]);
 
-  const assignDocFolder = useCallback(
-    async (doc: DocDto, targetFolderId: string | null) => {
-      const meta = parseDocMetadata(doc.metadata);
-      await updateDoc({
-        id: doc.id,
-        body: {
-          title: doc.title,
-          content: doc.content,
-          plainText: doc.plainText,
-          metadata: serializeDocMetadata({ ...meta, folderId: targetFolderId }),
-          lastSync: doc.lastSync,
-          status: doc.status,
-          yjsState: doc.yjsState,
-          backendUuid: doc.backendUuid,
-          slug: doc.slug,
-        },
-      }).unwrap();
-    },
-    [updateDoc]
-  );
-
-  const assignCanvasFolder = useCallback(
-    async (canvas: CanvasDto, targetFolderId: string | null) => {
-      const meta = parseCanvasMetadata(canvas.metadata);
-      await updateCanvas({
-        id: canvas.id,
-        body: {
-          title: canvas.title,
-          scene: canvas.scene,
-          metadata: serializeCanvasMetadata({ ...meta, folderId: targetFolderId }),
-          lastSync: canvas.lastSync,
-          status: canvas.status,
-          backendUuid: canvas.backendUuid,
-          slug: canvas.slug,
-        },
-      }).unwrap();
-    },
-    [updateCanvas]
-  );
-
-  const moveItemsToTrash = useCallback(
-    async (itemsToTrash: UnifiedFileItem[]) => {
-      const ts = new Date().toISOString();
-      const folderSubtreeIds = new Set<string>();
-
-      for (const item of itemsToTrash) {
+  const handleCommitRename = useCallback(
+    async (item: UnifiedFileItem, newTitle: string) => {
+      setRenamingKey(null);
+      try {
         if (item.kind === "folder") {
-          const ids = await softDeleteFolder(item.id);
-          for (const fid of ids) folderSubtreeIds.add(fid);
+          await renameFolder(item.id, newTitle);
         } else if (item.kind === "doc") {
-          const meta = parseDocMetadata(item.doc.metadata);
           await updateDoc({
             id: item.doc.id,
             body: {
-              title: item.doc.title,
+              title: newTitle,
               content: item.doc.content,
               plainText: item.doc.plainText,
-              metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
+              metadata: item.doc.metadata,
               lastSync: item.doc.lastSync,
               status: item.doc.status,
               yjsState: item.doc.yjsState,
@@ -462,14 +769,13 @@ export default function FileListPage({
               slug: item.doc.slug,
             },
           }).unwrap();
-        } else if (item.kind === "canvas") {
-          const meta = parseCanvasMetadata(item.canvas.metadata);
+        } else {
           await updateCanvas({
             id: item.canvas.id,
             body: {
-              title: item.canvas.title,
+              title: newTitle,
               scene: item.canvas.scene,
-              metadata: serializeCanvasMetadata({ ...meta, deletedAt: ts }),
+              metadata: item.canvas.metadata,
               lastSync: item.canvas.lastSync,
               status: item.canvas.status,
               backendUuid: item.canvas.backendUuid,
@@ -477,50 +783,41 @@ export default function FileListPage({
             },
           }).unwrap();
         }
+        message.success("Đã đổi tên");
+      } catch {
+        message.error("Đổi tên thất bại");
       }
-
-      if (folderSubtreeIds.size > 0) {
-        for (const d of activeDocs) {
-          const meta = parseDocMetadata(d.metadata);
-          if (meta.folderId && folderSubtreeIds.has(meta.folderId)) {
-            await updateDoc({
-              id: d.id,
-              body: {
-                title: d.title,
-                content: d.content,
-                plainText: d.plainText,
-                metadata: serializeDocMetadata({ ...meta, deletedAt: ts }),
-                lastSync: d.lastSync,
-                status: d.status,
-                yjsState: d.yjsState,
-                backendUuid: d.backendUuid,
-                slug: d.slug,
-              },
-            }).unwrap();
-          }
-        }
-        for (const c of activeCanvases) {
-          const meta = parseCanvasMetadata(c.metadata);
-          if (meta.folderId && folderSubtreeIds.has(meta.folderId)) {
-            await updateCanvas({
-              id: c.id,
-              body: {
-                title: c.title,
-                scene: c.scene,
-                metadata: serializeCanvasMetadata({ ...meta, deletedAt: ts }),
-                lastSync: c.lastSync,
-                status: c.status,
-                backendUuid: c.backendUuid,
-                slug: c.slug,
-              },
-            }).unwrap();
-          }
-        }
-      }
-
-      message.success(`Đã chuyển ${itemsToTrash.length} mục vào Thùng rác`);
     },
-    [softDeleteFolder, updateDoc, updateCanvas, activeDocs, activeCanvases]
+    [setRenamingKey, renameFolder, updateDoc, updateCanvas]
+  );
+
+  const canDropToFolder = useCallback(
+    (draggedKeys: string[], targetFolderId: string | null): boolean => {
+      if (draggedKeys.length === 0) return false;
+      for (const k of draggedKeys) {
+        const it = allItemsByKey.get(k);
+        if (!it) continue;
+        if (it.kind === "folder" && targetFolderId) {
+          if (it.id === targetFolderId) return false;
+          if (getDescendantIds(it.id).has(targetFolderId)) return false;
+        }
+      }
+      return true;
+    },
+    [allItemsByKey, getDescendantIds]
+  );
+
+  const handleDropItemsToFolder = useCallback(
+    (draggedKeys: string[], targetFolderId: string | null) => {
+      const itemsToMove = draggedKeys
+        .map((k) => allItemsByKey.get(k))
+        .filter((i): i is UnifiedFileItem => Boolean(i));
+      if (itemsToMove.length === 0) return;
+      void moveItemsToFolder(itemsToMove, targetFolderId).then(() => {
+        setSelectedKeys(new Set());
+      });
+    },
+    [allItemsByKey, moveItemsToFolder, setSelectedKeys]
   );
 
   const handleOpenMoveModalForItem = useCallback(
@@ -533,18 +830,11 @@ export default function FileListPage({
         initialTargetId: item.folderId,
         disabledFolderIds,
         onConfirmMove: async (targetFolderId) => {
-          if (item.kind === "folder") {
-            await moveFolder(item.id, targetFolderId);
-          } else if (item.kind === "doc") {
-            await assignDocFolder(item.doc, targetFolderId);
-          } else {
-            await assignCanvasFolder(item.canvas, targetFolderId);
-          }
-          message.success("Đã di chuyển");
+          await moveItemsToFolder([item], targetFolderId);
         },
       });
     },
-    [getDescendantIds, moveFolder, assignDocFolder, assignCanvasFolder]
+    [getDescendantIds, moveItemsToFolder]
   );
 
   const handleMoveSelected = useCallback(() => {
@@ -566,20 +856,11 @@ export default function FileListPage({
       initialTargetId: currentFolderId,
       disabledFolderIds,
       onConfirmMove: async (targetFolderId) => {
-        for (const item of selectedItems) {
-          if (item.kind === "folder") {
-            await moveFolder(item.id, targetFolderId);
-          } else if (item.kind === "doc") {
-            await assignDocFolder(item.doc, targetFolderId);
-          } else {
-            await assignCanvasFolder(item.canvas, targetFolderId);
-          }
-        }
+        await moveItemsToFolder(selectedItems, targetFolderId);
         setSelectedKeys(new Set());
-        message.success(`Đã di chuyển ${selectedItems.length} mục`);
       },
     });
-  }, [selectedKeys, itemByKey, getDescendantIds, currentFolderId, moveFolder, assignDocFolder, assignCanvasFolder]);
+  }, [selectedKeys, itemByKey, getDescendantIds, currentFolderId, moveItemsToFolder, setSelectedKeys]);
 
   const handleRestoreServerOne = useCallback(
     async (item: Extract<UnifiedFileItem, { kind: "doc" | "canvas" }>) => {
@@ -907,7 +1188,42 @@ export default function FileListPage({
 
   const content = (
     <main className="dashboard-main">
-      <section ref={pageContentRef} className="dashboard-content files-page-content">
+      <section
+        ref={pageContentRef}
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onDragOver={(e) => {
+          if (
+            e.dataTransfer.types.includes("Files") &&
+            !e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)
+          ) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            if (!isExternalDragOver) setIsExternalDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsExternalDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          setIsExternalDragOver(false);
+          if (e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+          const droppedFiles = Array.from(e.dataTransfer.files || []);
+          if (droppedFiles.length === 0) return;
+          e.preventDefault();
+          for (const file of droppedFiles) {
+            const lower = file.name.toLowerCase();
+            if (lower.endsWith(".md")) void handleImport("markdown", file);
+            else if (lower.endsWith(".html") || lower.endsWith(".htm")) void handleImport("html", file);
+            else if (lower.endsWith(".json")) void handleImport("snapshot", file);
+            else if (lower.endsWith(".zip")) void handleImport("markdown-zip", file);
+            else message.warning(`Không hỗ trợ định dạng tệp "${file.name}"`);
+          }
+        }}
+        className={`dashboard-content files-page-content${isExternalDragOver ? " is-external-drag-over" : ""}`}
+      >
         <header ref={explorerBarRef} className="files-explorer-bar">
           {/* Row 1: Breadcrumb + Commands */}
           <div className="files-explorer-top">
@@ -919,8 +1235,22 @@ export default function FileListPage({
               <ChevronRight size={14} className="files-explorer-breadcrumb__sep" />
               <button
                 type="button"
-                className={`files-explorer-breadcrumb__crumb${currentFolderId === null ? " is-current" : ""}`}
+                className={`files-explorer-breadcrumb__crumb${currentFolderId === null ? " is-current" : ""}${dropCrumbId === null ? " is-drop-target" : ""}`}
                 onClick={() => setCurrentFolderId(null)}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dropCrumbId !== null) setDropCrumbId(null);
+                }}
+                onDragLeave={() => setDropCrumbId((prev) => (prev === null ? undefined : prev))}
+                onDrop={(e) => {
+                  if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                  e.preventDefault();
+                  setDropCrumbId(undefined);
+                  const keys = draggedKeysRef.current;
+                  if (keys.length > 0) handleDropItemsToFolder(keys, null);
+                }}
               >
                 Files
               </button>
@@ -931,8 +1261,28 @@ export default function FileListPage({
                     <ChevronRight size={14} className="files-explorer-breadcrumb__sep" />
                     <button
                       type="button"
-                      className={`files-explorer-breadcrumb__crumb${isLast ? " is-current" : ""}`}
+                      className={`files-explorer-breadcrumb__crumb${isLast ? " is-current" : ""}${dropCrumbId === folder.id ? " is-drop-target" : ""}`}
                       onClick={() => setCurrentFolderId(folder.id)}
+                      onDragOver={(e) => {
+                        if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                        const keys = draggedKeysRef.current;
+                        if (!canDropToFolder(keys, folder.id)) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (dropCrumbId !== folder.id) setDropCrumbId(folder.id);
+                      }}
+                      onDragLeave={() =>
+                        setDropCrumbId((prev) => (prev === folder.id ? undefined : prev))
+                      }
+                      onDrop={(e) => {
+                        if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                        e.preventDefault();
+                        setDropCrumbId(undefined);
+                        const keys = draggedKeysRef.current;
+                        if (keys.length > 0 && canDropToFolder(keys, folder.id)) {
+                          handleDropItemsToFolder(keys, folder.id);
+                        }
+                      }}
                       title={folder.name}
                     >
                       {folder.name}
@@ -1194,7 +1544,29 @@ export default function FileListPage({
           items={displayItems}
           isLoading={isLoadingDisplay}
           selectedKeys={selectedKeys}
+          focusedKey={focusedKey}
+          cutKeySet={cutKeySet}
+          renamingKey={renamingKey}
           onToggleSelect={handleToggleSelect}
+          onRowClick={handleRowClick}
+          onRowDoubleClick={handleOpenItem}
+          onRowContextMenu={(item, e) => {
+            if (!selectedKeys.has(item.key)) {
+              setSelectedKeys(new Set([item.key]));
+            }
+            setContextMenu({ x: e.clientX, y: e.clientY, targetItem: item });
+          }}
+          onEmptyContextMenu={(e) => {
+            setContextMenu({ x: e.clientX, y: e.clientY, targetItem: null });
+          }}
+          onCommitRename={(item, newTitle) => void handleCommitRename(item, newTitle)}
+          onCancelRename={() => setRenamingKey(null)}
+          onDropItemsToFolder={handleDropItemsToFolder}
+          canDropToFolder={canDropToFolder}
+          draggedKeysRef={draggedKeysRef}
+          containerRef={fileListContainerRef}
+          marqueeRect={marqueeRect}
+          onMarqueePointerDown={handleMarqueePointerDown}
           sortConfig={sortConfig}
           onSortChange={handleSortChange}
           showFolderPath={Boolean(searchAllFolders && debouncedQuery)}
@@ -1207,6 +1579,47 @@ export default function FileListPage({
           onTrashItem={(item) => void moveItemsToTrash([item])}
           onRestoreServer={handleRestoreServerOne}
           restoringKey={restoringKey}
+        />
+
+        <FileContextMenu
+          menu={contextMenu}
+          selectedCount={selectedKeys.size}
+          hasClipboard={Boolean(clipboard && clipboard.keys.length > 0)}
+          onClose={() => setContextMenu(null)}
+          onOpenItem={handleOpenItem}
+          onOpenDocPopup={(docId) => {
+            const d = docs.find((x) => x.id === docId);
+            openDocPopup(docId, d?.title || "Untitled");
+          }}
+          onRenameItem={(item) => setRenamingKey(item.key)}
+          onCut={() => copyToClipboard("cut")}
+          onCopy={() => copyToClipboard("copy")}
+          onPaste={() => {
+            if (clipboard) {
+              void handlePasteItems(clipboard).then(() => {
+                if (clipboard.mode === "cut") clearClipboard();
+              });
+            }
+          }}
+          onMove={handleMoveSelected}
+          onTrash={() => {
+            const itemsToTrash = Array.from(selectedKeys)
+              .map((k) => itemByKey.get(k))
+              .filter((i): i is UnifiedFileItem => Boolean(i));
+            if (itemsToTrash.length > 0) {
+              void moveItemsToTrash(itemsToTrash).then(() => setSelectedKeys(new Set()));
+            }
+          }}
+          onNewDoc={() => void handleNewDoc()}
+          onNewCanvas={() => void handleNewCanvas()}
+          onNewFolder={() =>
+            setFolderModalMode({
+              type: "create",
+              parentId: currentFolderId,
+              parentLabel: getFolderPathLabel(currentFolderId),
+            })
+          }
+          onSelectAll={handleSelectAll}
         />
       </section>
     </main>

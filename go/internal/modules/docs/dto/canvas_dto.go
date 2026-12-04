@@ -45,3 +45,16 @@ func ToCanvasDto(c *domain.Canvas) CanvasDto {
 		UpdatedAt: c.UpdatedAt,
 	}
 }
+
+type BatchDeleteCanvasesRequest struct {
+	IDs []string `json:"ids" binding:"required,min=1"`
+}
+
+type BatchCanvasMetadataItem struct {
+	ID       string `json:"id" binding:"required"`
+	Metadata string `json:"metadata" binding:"required"`
+}
+
+type BatchUpdateCanvasesMetadataRequest struct {
+	Items []BatchCanvasMetadataItem `json:"items" binding:"required,min=1"`
+}

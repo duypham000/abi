@@ -28,6 +28,9 @@ type CanvasService interface {
 	UpdateCanvas(ctx context.Context, id, userID string, req dto.UpdateCanvasRequest) (*dto.CanvasDto, error)
 	DeleteCanvas(ctx context.Context, id, userID string) error
 	ListCanvases(ctx context.Context, ownerID string, page, pageSize int, search string) (*response.PageResponse, error)
+	ListCanvasesWithOptions(ctx context.Context, ownerID string, page, pageSize int, search string, includeScene bool) (*response.PageResponse, error)
+	BatchUpdateMetadata(ctx context.Context, ownerID string, items []dto.BatchCanvasMetadataItem) (int64, error)
+	BatchDeleteCanvases(ctx context.Context, ownerID string, ids []string) (int64, error)
 	GetSnapshotBinary(ctx context.Context, id string) ([]byte, error)
 	SaveSnapshotBinary(ctx context.Context, id string, updateBlob []byte, stateVectorB64 string) error
 	GetStateVectorBinary(ctx context.Context, id string) ([]byte, error)
@@ -97,22 +100,29 @@ func (s *canvasServiceImpl) UpdateCanvas(ctx context.Context, id, _ string, req 
 		return nil, ErrCanvasNotFound
 	}
 
+	fields := map[string]interface{}{}
 	if req.Title != nil {
 		canvas.Title = *req.Title
 		canvas.Slug = generateSlug(canvas.Title) + "-" + canvas.ID[:8]
+		fields["title"] = canvas.Title
+		fields["slug"] = canvas.Slug
 	}
 	if req.Scene != nil {
 		canvas.Scene = *req.Scene
+		fields["scene"] = canvas.Scene
 	}
 	if req.Metadata != nil {
 		canvas.Metadata = *req.Metadata
+		fields["metadata"] = canvas.Metadata
 	}
 	if req.Status != nil {
 		canvas.Status = *req.Status
+		fields["status"] = canvas.Status
 	}
 
 	canvas.UpdatedAt = time.Now()
-	if err := s.canvasRepo.UpdateCanvas(ctx, canvas); err != nil {
+	fields["updated_at"] = canvas.UpdatedAt
+	if err := s.canvasRepo.UpdateCanvasFields(ctx, canvas.ID, fields); err != nil {
 		return nil, err
 	}
 
@@ -132,7 +142,11 @@ func (s *canvasServiceImpl) DeleteCanvas(ctx context.Context, id, _ string) erro
 }
 
 func (s *canvasServiceImpl) ListCanvases(ctx context.Context, ownerID string, page, pageSize int, search string) (*response.PageResponse, error) {
-	canvases, total, err := s.canvasRepo.ListCanvases(ctx, ownerID, page, pageSize, search)
+	return s.ListCanvasesWithOptions(ctx, ownerID, page, pageSize, search, true)
+}
+
+func (s *canvasServiceImpl) ListCanvasesWithOptions(ctx context.Context, ownerID string, page, pageSize int, search string, includeScene bool) (*response.PageResponse, error) {
+	canvases, total, err := s.canvasRepo.ListCanvasesWithOptions(ctx, ownerID, page, pageSize, search, includeScene)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +173,18 @@ func (s *canvasServiceImpl) ListCanvases(ctx context.Context, ownerID string, pa
 	}, nil
 }
 
+func (s *canvasServiceImpl) BatchUpdateMetadata(ctx context.Context, ownerID string, items []dto.BatchCanvasMetadataItem) (int64, error) {
+	m := make(map[string]string, len(items))
+	for _, it := range items {
+		m[it.ID] = it.Metadata
+	}
+	return s.canvasRepo.BatchUpdateMetadata(ctx, ownerID, m)
+}
+
+func (s *canvasServiceImpl) BatchDeleteCanvases(ctx context.Context, ownerID string, ids []string) (int64, error) {
+	return s.canvasRepo.BatchDelete(ctx, ownerID, ids)
+}
+
 func (s *canvasServiceImpl) GetSnapshotBinary(ctx context.Context, id string) ([]byte, error) {
 	canvas, err := s.canvasRepo.FindByID(ctx, id)
 	if err != nil {
@@ -178,9 +204,10 @@ func (s *canvasServiceImpl) SaveSnapshotBinary(ctx context.Context, id string, u
 	if canvas == nil {
 		return ErrCanvasNotFound
 	}
-	canvas.YjsStateVector = updateBlob
-	canvas.UpdatedAt = time.Now()
-	return s.canvasRepo.UpdateCanvas(ctx, canvas)
+	return s.canvasRepo.UpdateCanvasFields(ctx, canvas.ID, map[string]interface{}{
+		"yjs_state_vector": updateBlob,
+		"updated_at":       time.Now(),
+	})
 }
 
 func (s *canvasServiceImpl) GetStateVectorBinary(ctx context.Context, id string) ([]byte, error) {

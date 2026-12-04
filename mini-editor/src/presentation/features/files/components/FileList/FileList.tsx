@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -13,18 +13,34 @@ import {
 import { Loading } from "@/presentation/components/ui/Loading/Loading";
 import { PopupWindowIcon } from "@/presentation/components/icons";
 import { useDocPopup } from "@/presentation/hooks/useDocPopup";
-import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
-import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
 import { useGitTrackedEntities } from "@/presentation/hooks/useGitTrackedEntities";
 import { EntityGitBadge } from "@/presentation/components/EntityGitBadge";
+import type { MarqueeRect } from "../../hooks/useMarqueeSelection";
 import type { FileSortConfig, FileSortField, UnifiedFileItem } from "../../types";
 import "./FileList.scss";
+
+export const TOMO_FILE_DRAG_MIME = "application/x-tomo-file-keys";
 
 interface FileListProps {
   items: UnifiedFileItem[];
   isLoading?: boolean;
   selectedKeys?: Set<string>;
+  focusedKey?: string | null;
+  cutKeySet?: Set<string>;
+  renamingKey?: string | null;
   onToggleSelect?: (key: string) => void;
+  onRowClick?: (item: UnifiedFileItem, e: React.MouseEvent) => void;
+  onRowDoubleClick?: (item: UnifiedFileItem) => void;
+  onRowContextMenu?: (item: UnifiedFileItem, e: React.MouseEvent) => void;
+  onEmptyContextMenu?: (e: React.MouseEvent) => void;
+  onCommitRename?: (item: UnifiedFileItem, newTitle: string) => void;
+  onCancelRename?: () => void;
+  onDropItemsToFolder?: (draggedKeys: string[], targetFolderId: string | null) => void;
+  canDropToFolder?: (draggedKeys: string[], targetFolderId: string) => boolean;
+  draggedKeysRef?: React.MutableRefObject<string[]>;
+  containerRef?: React.RefObject<HTMLDivElement | null>;
+  marqueeRect?: MarqueeRect | null;
+  onMarqueePointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
   sortConfig?: FileSortConfig;
   onSortChange?: (field: FileSortField) => void;
   showFolderPath?: boolean;
@@ -64,7 +80,22 @@ export default function FileList({
   items,
   isLoading,
   selectedKeys,
+  focusedKey,
+  cutKeySet,
+  renamingKey,
   onToggleSelect,
+  onRowClick,
+  onRowDoubleClick,
+  onRowContextMenu,
+  onEmptyContextMenu,
+  onCommitRename,
+  onCancelRename,
+  onDropItemsToFolder,
+  canDropToFolder,
+  draggedKeysRef,
+  containerRef,
+  marqueeRect,
+  onMarqueePointerDown,
   sortConfig,
   onSortChange,
   showFolderPath,
@@ -76,10 +107,23 @@ export default function FileList({
   onRestoreServer,
   restoringKey,
 }: FileListProps) {
-  const navigate = useNavigate();
   const { openDocPopup } = useDocPopup();
-  const { layout, openPanel } = useGoldenLayout();
   const { isDocOnGit, getDocGitStatus } = useGitTrackedEntities();
+  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!renamingKey) return;
+    const target = items.find((i) => i.key === renamingKey);
+    if (target) {
+      setRenameDraft(target.title);
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
+    }
+  }, [renamingKey, items]);
 
   if (isLoading) {
     return (
@@ -91,7 +135,15 @@ export default function FileList({
 
   if (items.length === 0) {
     return (
-      <div className="file-list-empty">
+      <div
+        className="file-list-empty"
+        onContextMenu={(e) => {
+          if (onEmptyContextMenu) {
+            e.preventDefault();
+            onEmptyContextMenu(e);
+          }
+        }}
+      >
         <p>Thư mục trống. Hãy tạo thư mục con, tài liệu hoặc canvas mới!</p>
       </div>
     );
@@ -99,28 +151,78 @@ export default function FileList({
 
   const hasCheckbox = Boolean(onToggleSelect);
 
-  const handleOpenItem = (item: UnifiedFileItem) => {
-    if (item.kind === "folder") {
-      onOpenFolder(item.id);
-      return;
+  const handleRowDragStart = (item: UnifiedFileItem, e: React.DragEvent<HTMLDivElement>) => {
+    const keys =
+      selectedKeys?.has(item.key) && selectedKeys.size > 0
+        ? Array.from(selectedKeys)
+        : [item.key];
+    if (draggedKeysRef) {
+      draggedKeysRef.current = keys;
     }
-    if (item.kind === "doc") {
-      if (layout) {
-        openPanel(PANEL_TYPES.DOC_EDITOR, { id: item.id }, { title: item.title || "Untitled", singleton: true });
-      } else {
-        navigate(`/docs/${item.id}`);
-      }
-      return;
-    }
-    if (layout) {
-      openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: item.id }, { title: item.title || "Untitled Canvas", singleton: true });
-    } else {
-      navigate(`/canvas/${item.id}`);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(TOMO_FILE_DRAG_MIME, JSON.stringify(keys));
+    e.dataTransfer.setData("text/plain", keys.length === 1 ? item.title : `${keys.length} items`);
+
+    // Custom lightweight drag badge
+    const badge = document.createElement("div");
+    badge.className = "file-drag-badge";
+    badge.textContent =
+      keys.length === 1 ? item.title : `Di chuyển ${keys.length} mục`;
+    document.body.appendChild(badge);
+    e.dataTransfer.setDragImage(badge, 14, 14);
+    requestAnimationFrame(() => {
+      badge.remove();
+    });
+  };
+
+  const handleRowDragEnd = () => {
+    setDropTargetFolderId(null);
+    if (draggedKeysRef) {
+      draggedKeysRef.current = [];
     }
   };
 
+  const getDraggedKeysFromEvent = (e: React.DragEvent): string[] => {
+    if (draggedKeysRef && draggedKeysRef.current.length > 0) {
+      return draggedKeysRef.current;
+    }
+    try {
+      const raw = e.dataTransfer.getData(TOMO_FILE_DRAG_MIME);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+
   return (
-    <div className="file-list">
+    <div
+      ref={containerRef}
+      className="file-list"
+      onPointerDown={onMarqueePointerDown}
+      onContextMenu={(e) => {
+        if (!onEmptyContextMenu) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("[data-file-key]")) return;
+        e.preventDefault();
+        onEmptyContextMenu(e);
+      }}
+    >
+      {marqueeRect && (
+        <div
+          className="file-marquee-box"
+          style={{
+            left: marqueeRect.left,
+            top: marqueeRect.top,
+            width: marqueeRect.width,
+            height: marqueeRect.height,
+          }}
+        />
+      )}
+
       <div className={`file-explorer-header${hasCheckbox ? " has-checkbox" : ""}`}>
         {hasCheckbox && <span className="file-explorer-header__spacer" />}
         <button
@@ -160,14 +262,79 @@ export default function FileList({
 
       {items.map((item) => {
         const isSelected = Boolean(selectedKeys?.has(item.key));
+        const isFocused = focusedKey === item.key;
+        const isCut = Boolean(cutKeySet?.has(item.key));
+        const isRenaming = renamingKey === item.key;
         const isRestoring = restoringKey === item.key;
+        const isDropTarget = item.kind === "folder" && dropTargetFolderId === item.id;
         const folderPath = showFolderPath && getFolderPathLabel ? getFolderPathLabel(item.folderId) : null;
 
         return (
           <div
             key={item.key}
-            className={`file-row${hasCheckbox ? " has-checkbox" : ""}${isSelected ? " is-selected" : ""}${item.kind === "folder" ? " is-folder" : ""}`}
-            onClick={() => handleOpenItem(item)}
+            data-file-key={item.key}
+            draggable={!isRenaming}
+            className={[
+              "file-row",
+              hasCheckbox && "has-checkbox",
+              isSelected && "is-selected",
+              isFocused && "is-focused",
+              isCut && "is-cut",
+              item.kind === "folder" && "is-folder",
+              isDropTarget && "is-drop-target",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            onClick={(e) => {
+              if (onRowClick) onRowClick(item, e);
+              else if (item.kind === "folder") onOpenFolder(item.id);
+            }}
+            onDoubleClick={() => onRowDoubleClick?.(item)}
+            onContextMenu={(e) => {
+              if (!onRowContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onRowContextMenu(item, e);
+            }}
+            onDragStart={(e) => handleRowDragStart(item, e)}
+            onDragEnd={handleRowDragEnd}
+            onDragOver={
+              item.kind === "folder"
+                ? (e) => {
+                    if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                    const keys = getDraggedKeysFromEvent(e);
+                    if (canDropToFolder && !canDropToFolder(keys, item.id)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropTargetFolderId !== item.id) {
+                      setDropTargetFolderId(item.id);
+                    }
+                  }
+                : undefined
+            }
+            onDragLeave={
+              item.kind === "folder"
+                ? (e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDropTargetFolderId((prev) => (prev === item.id ? null : prev));
+                    }
+                  }
+                : undefined
+            }
+            onDrop={
+              item.kind === "folder"
+                ? (e) => {
+                    if (!e.dataTransfer.types.includes(TOMO_FILE_DRAG_MIME)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropTargetFolderId(null);
+                    const keys = getDraggedKeysFromEvent(e);
+                    if (keys.length > 0 && (!canDropToFolder || canDropToFolder(keys, item.id))) {
+                      onDropItemsToFolder?.(keys, item.id);
+                    }
+                  }
+                : undefined
+            }
           >
             {hasCheckbox && (
               <input
@@ -192,9 +359,42 @@ export default function FileList({
                   )}
                 </span>
                 <div className="file-row-title-wrap">
-                  <span className="file-row-title-text" title={item.title}>
-                    {item.title}
-                  </span>
+                  {isRenaming ? (
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      className="file-row-rename-input"
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          const trimmed = renameDraft.trim();
+                          if (trimmed && trimmed !== item.title) {
+                            onCommitRename?.(item, trimmed);
+                          } else {
+                            onCancelRename?.();
+                          }
+                        } else if (e.key === "Escape") {
+                          onCancelRename?.();
+                        }
+                      }}
+                      onBlur={() => {
+                        const trimmed = renameDraft.trim();
+                        if (trimmed && trimmed !== item.title) {
+                          onCommitRename?.(item, trimmed);
+                        } else {
+                          onCancelRename?.();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className="file-row-title-text" title={item.title}>
+                      {item.title}
+                    </span>
+                  )}
                   {folderPath && (
                     <span className="file-row-path" title={folderPath}>
                       {folderPath}
@@ -235,7 +435,11 @@ export default function FileList({
               </div>
             </div>
 
-            <div className="file-row-actions" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="file-row-actions"
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
               {item.kind === "folder" && (
                 <button
                   type="button"

@@ -194,9 +194,40 @@ export async function moveFolder(id: string, newParentId: string | null): Promis
   emitFoldersChanged();
 }
 
+export async function moveFoldersBatch(ids: string[], newParentId: string | null): Promise<void> {
+  if (ids.length === 0) return;
+  const all = await listFolders({ includeDeleted: true });
+  const idSet = new Set(ids);
+  for (const id of ids) {
+    const subtree = collectSubtreeIds(all, id);
+    if (newParentId && subtree.has(newParentId)) {
+      throw new Error("Không thể di chuyển thư mục vào chính thư mục con của nó.");
+    }
+  }
+  const ts = now();
+  const db = await folderDb();
+  if (!db) {
+    const updated = all.map((f) =>
+      idSet.has(f.id) ? { ...f, parentId: newParentId ?? null, updatedAt: ts } : f
+    );
+    writeLsFolders(updated);
+    emitFoldersChanged();
+    return;
+  }
+
+  const placeholders = ids.map(() => "?").join(", ");
+  await db.execute(
+    `UPDATE folders SET parent_id = ?, updated_at = ? WHERE id IN (${placeholders})`,
+    [newParentId ?? null, ts, ...ids]
+  );
+  emitFoldersChanged();
+}
+
 export async function softDeleteFolder(id: string): Promise<string[]> {
   const all = await listFolders({ includeDeleted: true });
   const subtreeIds = collectSubtreeIds(all, id);
+  const idList = Array.from(subtreeIds);
+  if (idList.length === 0) return [];
   const ts = now();
   const db = await folderDb();
 
@@ -206,17 +237,16 @@ export async function softDeleteFolder(id: string): Promise<string[]> {
     );
     writeLsFolders(updated);
     emitFoldersChanged();
-    return Array.from(subtreeIds);
+    return idList;
   }
 
-  for (const fid of subtreeIds) {
-    await db.execute(
-      "UPDATE folders SET deleted_at = COALESCE(deleted_at, ?), updated_at = ? WHERE id = ?",
-      [ts, ts, fid]
-    );
-  }
+  const placeholders = idList.map(() => "?").join(", ");
+  await db.execute(
+    `UPDATE folders SET deleted_at = COALESCE(deleted_at, ?), updated_at = ? WHERE id IN (${placeholders})`,
+    [ts, ts, ...idList]
+  );
   emitFoldersChanged();
-  return Array.from(subtreeIds);
+  return idList;
 }
 
 export async function restoreFolder(id: string): Promise<void> {
