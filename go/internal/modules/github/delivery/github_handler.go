@@ -384,6 +384,11 @@ func (h *GithubHandler) ResolveConflict(c *gin.Context) {
 		response.BadRequest(c, "Invalid request payload", err)
 		return
 	}
+	req.Normalize()
+	if req.FilePath == "" {
+		response.BadRequest(c, "file_path is required", nil)
+		return
+	}
 
 	res, err := h.githubService.ResolveConflict(c.Request.Context(), userID, req)
 	if err != nil {

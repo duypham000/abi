@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	docsDto "tomo-backend/internal/modules/docs/dto"
@@ -78,6 +79,8 @@ type gitHubService struct {
 	apiBaseURL    string
 	workspaceRoot string
 	httpClient    *http.Client
+	fetchMu       sync.Mutex
+	lastFetchAt   map[string]time.Time
 }
 
 func NewGitHubService(
@@ -101,7 +104,39 @@ func NewGitHubService(
 		apiBaseURL:    strings.TrimRight(apiBaseURL, "/"),
 		workspaceRoot: workspaceRoot,
 		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		lastFetchAt:   make(map[string]time.Time),
 	}
+}
+
+func (s *gitHubService) fetchRemoteThrottled(r *git.Repository, repoPath string, account *domain.GithubAccount, remoteName string, ttl time.Duration) {
+	if r == nil {
+		return
+	}
+	if remoteName == "" {
+		remoteName = "origin"
+	}
+	s.fetchMu.Lock()
+	last := s.lastFetchAt[repoPath]
+	if ttl > 0 && !last.IsZero() && time.Since(last) < ttl {
+		s.fetchMu.Unlock()
+		return
+	}
+	s.lastFetchAt[repoPath] = time.Now()
+	s.fetchMu.Unlock()
+
+	var auth *gitHttp.BasicAuth
+	if account != nil && account.Token != "" {
+		auth = &gitHttp.BasicAuth{
+			Username: account.Username,
+			Password: account.Token,
+		}
+	}
+
+	// Best-effort fetch; ignore already-up-to-date or offline errors so local-first flow continues
+	_ = r.Fetch(&git.FetchOptions{
+		RemoteName: remoteName,
+		Auth:       auth,
+	})
 }
 
 // ── 1. ACCOUNT MANAGEMENT ──────────────────────────────────────────────────
@@ -1639,14 +1674,40 @@ func (s *gitHubService) checkConflictsNoLock(r *git.Repository, repoPath, remote
 		}
 	}
 
+	var aheadCount, behindCount int
+	if headRef, err := r.Head(); err == nil {
+		if headCommit, err := r.CommitObject(headRef.Hash()); err == nil {
+			remoteRefName := plumbing.ReferenceName("refs/remotes/" + remoteName + "/" + branch)
+			if remoteRef, err := r.Reference(remoteRefName, true); err == nil {
+				if remoteCommit, err := r.CommitObject(remoteRef.Hash()); err == nil && remoteCommit.Hash != headCommit.Hash {
+					if bases, err := headCommit.MergeBase(remoteCommit); err == nil && len(bases) > 0 {
+						baseHash := bases[0].Hash
+						if baseHash != headCommit.Hash {
+							aheadCount = 1
+						}
+						if baseHash != remoteCommit.Hash {
+							behindCount = 1
+						}
+					}
+				}
+			}
+		}
+	}
+
 	return &domain.ConflictCheckResult{
 		HasConflict:     len(conflicted) > 0,
 		ConflictedFiles: conflicted,
+		AheadCount:      aheadCount,
+		BehindCount:     behindCount,
 	}, nil
 }
 
 func (s *gitHubService) ResolveConflict(ctx context.Context, userID string, req dto.ResolveConflictRequest) (*dto.ConflictResolutionResponse, error) {
-	repoPath, _, err := s.getRepoPathOrActive(userID, "")
+	req.Normalize()
+	if req.FilePath == "" {
+		return nil, errors.New("file_path is required")
+	}
+	repoPath, account, err := s.getRepoPathOrActive(userID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1660,7 +1721,11 @@ func (s *gitHubService) ResolveConflict(ctx context.Context, userID string, req 
 	}
 
 	normalized := filepath.ToSlash(filepath.Clean(req.FilePath))
-	detail, _ := s.conflictSvc.Extract3WayContent(r, repoPath, normalized, "origin", "")
+	branch := ""
+	if account != nil {
+		branch = account.ActiveRepoBranch
+	}
+	detail, _ := s.conflictSvc.Extract3WayContent(r, repoPath, normalized, "origin", branch)
 
 	theirs := ""
 	if detail != nil {
@@ -1670,6 +1735,63 @@ func (s *gitHubService) ResolveConflict(ctx context.Context, userID string, req 
 	err = s.conflictSvc.ResolveConflict(r, repoPath, normalized, req.Strategy, req.ResolvedContent, theirs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve conflict: %w", err)
+	}
+
+	// Create a merge commit with [HEAD, origin/branch] as parents when remote has diverged
+	// and no unmerged files remain, so MergeBase advances and CheckFileStatus becomes clean.
+	if headRef, hErr := r.Head(); hErr == nil {
+		if headCommit, cErr := r.CommitObject(headRef.Hash()); cErr == nil {
+			targetBranch := branch
+			if targetBranch == "" {
+				targetBranch = headRef.Name().Short()
+			}
+			remoteRefName := plumbing.ReferenceName("refs/remotes/origin/" + targetBranch)
+			if remoteRef, rErr := r.Reference(remoteRefName, true); rErr == nil {
+				if remoteCommit, rcErr := r.CommitObject(remoteRef.Hash()); rcErr == nil && remoteCommit.Hash != headCommit.Hash {
+					if wt, wErr := r.Worktree(); wErr == nil {
+						hasUnmerged := false
+						if st, sErr := wt.Status(); sErr == nil {
+							for _, fs := range st {
+								if fs.Worktree == git.UpdatedButUnmerged || fs.Staging == git.UpdatedButUnmerged {
+									hasUnmerged = true
+									break
+								}
+							}
+						}
+						if !hasUnmerged {
+							authorName := "Tomo System"
+							authorEmail := "system@tomo.app"
+							if account != nil {
+								if account.Name != "" {
+									authorName = account.Name
+								} else if account.Username != "" {
+									authorName = account.Username
+								}
+								if account.Email != "" {
+									authorEmail = account.Email
+								} else if account.Username != "" {
+									authorEmail = account.Username + "@users.noreply.github.com"
+								}
+							}
+							commitOpts := &git.CommitOptions{
+								Parents:           []plumbing.Hash{headCommit.Hash, remoteCommit.Hash},
+								AllowEmptyCommits: true,
+								Author: &object.Signature{
+									Name:  authorName,
+									Email: authorEmail,
+									When:  time.Now(),
+								},
+							}
+							_, _ = wt.Commit("Resolve conflict in "+normalized, commitOpts)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if s.docsService != nil {
+		_ = s.syncWorkspaceToDBInternal(ctx, userID, repoPath)
 	}
 
 	return &dto.ConflictResolutionResponse{
@@ -1783,6 +1905,12 @@ func (s *gitHubService) CheckFileStatus(ctx context.Context, userID string, req 
 		remoteName = "origin"
 	}
 
+	if req.FetchRemote {
+		s.fetchRemoteThrottled(r, repoPath, account, remoteName, 0)
+	} else {
+		s.fetchRemoteThrottled(r, repoPath, account, remoteName, 30*time.Second)
+	}
+
 	headRef, _ := r.Head()
 	if headRef == nil {
 		// Unborn HEAD / empty repo
@@ -1815,70 +1943,94 @@ func (s *gitHubService) CheckFileStatus(ctx context.Context, userID string, req 
 		res.Status = "untracked"
 	}
 
-	// 2. Check if content has changes vs HEAD
-	if res.IsOnGit {
-		var compareContent string
-		if req.Content != "" {
-			compareContent = req.Content
-		} else {
-			fullDiskPath := filepath.Join(repoPath, filepath.FromSlash(relPath))
-			if data, err := os.ReadFile(fullDiskPath); err == nil {
-				compareContent = string(data)
-			}
-		}
-
-		normalizedCompare := normalizeJSONString(compareContent)
-		normalizedHead := normalizeJSONString(headContent)
-
-		if normalizedCompare != normalizedHead {
-			res.HasChanges = true
-			res.Status = "modified"
-		} else {
-			res.HasChanges = false
-			res.Status = "clean"
+	// 2. Resolve local content (from request or disk)
+	var compareContent string
+	if req.Content != "" {
+		compareContent = req.Content
+	} else {
+		fullDiskPath := filepath.Join(repoPath, filepath.FromSlash(relPath))
+		if data, err := os.ReadFile(fullDiskPath); err == nil {
+			compareContent = string(data)
 		}
 	}
 
-	// 3. Check for merge conflicts on this file
+	normalizedCompare := normalizeJSONString(compareContent)
+	normalizedHead := normalizeJSONString(headContent)
+
+	// 3. Check for explicit merge conflicts in worktree or markers
 	wt, _ := r.Worktree()
 	if wt != nil {
 		st, _ := wt.Status()
 		fStatus := st.File(relPath)
 		if fStatus.Worktree == git.UpdatedButUnmerged || fStatus.Staging == git.UpdatedButUnmerged {
 			res.HasConflict = true
-			res.Status = "conflict"
 		}
 	}
-
-	// Also check conflict markers in content
 	if strings.Contains(req.Content, "<<<<<<<") && strings.Contains(req.Content, "=======") && strings.Contains(req.Content, ">>>>>>>") {
 		res.HasConflict = true
-		res.Status = "conflict"
 	}
 
-	// 4. Check if remote Git has updated (behindCommits / remote file updated)
+	// 4. Compare against remote tracking ref using 3-way (base, ours, theirs)
+	var remoteContent string
+	var baseContent string
 	remoteRefName := plumbing.ReferenceName(fmt.Sprintf("refs/remotes/%s/%s", remoteName, branch))
-	if remoteRef, err := r.Reference(remoteRefName, true); err == nil && headCommit != nil {
+	if remoteRef, err := r.Reference(remoteRefName, true); err == nil {
 		if remoteCommit, err := r.CommitObject(remoteRef.Hash()); err == nil && remoteCommit != nil {
 			if remoteCommit.Hash != headCommit.Hash {
 				bases, _ := headCommit.MergeBase(remoteCommit)
 				if len(bases) > 0 {
 					baseCommit := bases[0]
+					if baseCommit.Hash != headCommit.Hash {
+						res.AheadCommits++
+					}
 					if baseCommit.Hash != remoteCommit.Hash {
 						res.BehindCommits++
-						if rFile, err := remoteCommit.File(relPath); err == nil {
-							if rReader, err := rFile.Reader(); err == nil {
-								rBytes, _ := io.ReadAll(rReader)
-								_ = rReader.Close()
-								if string(rBytes) != headContent {
-									res.RemoteUpdated = true
-								}
-							}
+					}
+					if bFile, err := baseCommit.File(relPath); err == nil {
+						if bReader, err := bFile.Reader(); err == nil {
+							bBytes, _ := io.ReadAll(bReader)
+							_ = bReader.Close()
+							baseContent = string(bBytes)
 						}
+					}
+				}
+				if rFile, err := remoteCommit.File(relPath); err == nil {
+					if rReader, err := rFile.Reader(); err == nil {
+						rBytes, _ := io.ReadAll(rReader)
+						_ = rReader.Close()
+						remoteContent = string(rBytes)
 					}
 				}
 			}
 		}
+	}
+
+	if baseContent == "" {
+		baseContent = headContent
+	}
+	normalizedBase := normalizeJSONString(baseContent)
+	normalizedRemote := normalizeJSONString(remoteContent)
+
+	localChangedFromBase := res.IsOnGit && normalizedCompare != normalizedBase
+	remoteChangedFromBase := normalizedRemote != "" && normalizedRemote != normalizedBase
+	localChangedFromHead := res.IsOnGit && normalizedCompare != normalizedHead
+
+	if res.HasConflict || (localChangedFromBase && remoteChangedFromBase && normalizedCompare != normalizedRemote) {
+		res.HasConflict = true
+		res.RemoteUpdated = remoteChangedFromBase
+		res.HasChanges = true
+		res.ConflictDetail = "Cả bản local và bản trên Git remote đều có thay đổi khác nhau"
+		res.BaseContent = baseContent
+		res.OursContent = compareContent
+		res.TheirsContent = remoteContent
+	} else if remoteChangedFromBase && !localChangedFromBase {
+		res.RemoteUpdated = true
+		res.HasChanges = false
+		res.BaseContent = baseContent
+		res.OursContent = compareContent
+		res.TheirsContent = remoteContent
+	} else if localChangedFromHead {
+		res.HasChanges = true
 	}
 
 	if res.HasConflict {

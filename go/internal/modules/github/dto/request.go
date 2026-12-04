@@ -87,14 +87,26 @@ type CheckConflictsRequest struct {
 }
 
 type ResolveConflictRequest struct {
-	FilePath        string                    `json:"file_path" binding:"required"`
+	FilePath        string                    `json:"file_path"`
+	FilePathCamel   string                    `json:"filePath"`
 	Strategy        domain.ResolutionStrategy `json:"strategy" binding:"required"` // "ours", "theirs", "manual"
 	ResolvedContent string                    `json:"resolved_content"`           // required if strategy == "manual"
+	ManualContent   string                    `json:"manualContent"`
+}
+
+func (r *ResolveConflictRequest) Normalize() {
+	if r.FilePath == "" && r.FilePathCamel != "" {
+		r.FilePath = r.FilePathCamel
+	}
+	if r.ResolvedContent == "" && r.ManualContent != "" {
+		r.ResolvedContent = r.ManualContent
+	}
 }
 
 type CheckFileStatusRequest struct {
-	FilePath string `json:"file_path" binding:"required"`
-	Content  string `json:"content"`
-	Remote   string `json:"remote"`
-	Branch   string `json:"branch"`
+	FilePath    string `json:"file_path" binding:"required"`
+	Content     string `json:"content"`
+	Remote      string `json:"remote"`
+	Branch      string `json:"branch"`
+	FetchRemote bool   `json:"fetch_remote"`
 }

@@ -89,6 +89,8 @@ interface DocEditorToolbarProps {
   remoteUpdated?: boolean;
   onPull?: () => void;
   onResolveConflict?: () => void;
+  onCheckGitStatus?: () => void;
+  isCheckingGit?: boolean;
   onDuplicate: () => void;
   onImport: () => void;
   onExport: () => void;
@@ -167,6 +169,8 @@ export function DocEditorToolbar({
   remoteUpdated = false,
   onPull,
   onResolveConflict,
+  onCheckGitStatus,
+  isCheckingGit = false,
   onDuplicate,
   onImport,
   onExport,
@@ -301,6 +305,13 @@ export function DocEditorToolbar({
       label: "View Git history",
       icon: <BranchesOutlined />,
       onClick: onViewGitHistory,
+    }] : []),
+    ...(onCheckGitStatus ? [{
+      key: "check-git-status",
+      label: isCheckingGit ? "Đang kiểm tra Git…" : "Kiểm tra đồng bộ Git",
+      icon: isCheckingGit ? <LoadingOutlined spin /> : <CloudSyncOutlined />,
+      disabled: isCheckingGit,
+      onClick: onCheckGitStatus,
     }] : []),
     ...(onSaveToGit ? [{
       key: "save-to-git",

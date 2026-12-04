@@ -74,6 +74,9 @@ type CheckFileStatusResponse struct {
 	AheadCommits   int    `json:"ahead_commits"`
 	BehindCommits  int    `json:"behind_commits"`
 	Status         string `json:"status"` // "clean", "modified", "untracked", "conflict", "behind"
+	BaseContent    string `json:"base_content,omitempty"`
+	OursContent    string `json:"ours_content,omitempty"`
+	TheirsContent  string `json:"theirs_content,omitempty"`
 }
 
 type WorkspaceItemStatus struct {
