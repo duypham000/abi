@@ -19,7 +19,12 @@ import {
 import Sidebar from "@/presentation/features/dashboard/components/Sidebar";
 import { AppBar } from "@/presentation/components/AppBar";
 import { type AppDispatch, type RootState } from "@/presentation/store";
-import { setPageTitle } from "@/presentation/store/appSlice";
+import {
+  advanceActivity,
+  finishActivity,
+  setPageTitle,
+  startActivity,
+} from "@/presentation/store/appSlice";
 import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
 import { usePersistedState } from "@/presentation/hooks/usePersistedState";
@@ -465,11 +470,28 @@ export default function FileListPage({
       if (canvasItems.length > 0) ops.push(batchUpdateCanvasesMetadata({ items: canvasItems }).unwrap());
       if (ops.length === 0) return;
 
-      await Promise.all(ops);
       const movedCount = folderIds.length + docItems.length + canvasItems.length;
-      message.success(`Đã di chuyển ${movedCount} mục`);
+      dispatch(startActivity({ label: `Đang di chuyển ${movedCount} mục…`, total: ops.length }));
+      try {
+        let done = 0;
+        await Promise.all(
+          ops.map((p) =>
+            p.then((res) => {
+              done += 1;
+              dispatch(advanceActivity({ completed: done, total: ops.length }));
+              return res;
+            })
+          )
+        );
+        dispatch(finishActivity({ label: `Đã di chuyển ${movedCount} mục` }));
+        message.success(`Đã di chuyển ${movedCount} mục`);
+      } catch (err) {
+        dispatch(finishActivity({ label: "Di chuyển thất bại", error: true }));
+        throw err;
+      }
     },
     [
+      dispatch,
       getDescendantIds,
       docMetaById,
       canvasMetaById,
@@ -481,6 +503,8 @@ export default function FileListPage({
 
   const moveItemsToTrash = useCallback(
     async (itemsToTrash: UnifiedFileItem[]) => {
+      if (itemsToTrash.length === 0) return;
+      dispatch(startActivity({ label: `Đang chuyển ${itemsToTrash.length} mục vào Thùng rác…` }));
       const ts = new Date().toISOString();
       const folderSubtreeIds = new Set<string>();
       const docItems: { id: number; body: Parameters<typeof updateDoc>[0]["body"] }[] = [];
@@ -569,11 +593,17 @@ export default function FileListPage({
       if (canvasItems.length > 0) {
         ops.push(batchUpdateCanvasesMetadata({ items: canvasItems }).unwrap());
       }
-      if (ops.length > 0) await Promise.all(ops);
-
-      message.success(`Đã chuyển ${itemsToTrash.length} mục vào Thùng rác`);
+      try {
+        if (ops.length > 0) await Promise.all(ops);
+        dispatch(finishActivity({ label: `Đã chuyển ${itemsToTrash.length} mục vào Thùng rác` }));
+        message.success(`Đã chuyển ${itemsToTrash.length} mục vào Thùng rác`);
+      } catch (err) {
+        dispatch(finishActivity({ label: "Chuyển vào thùng rác thất bại", error: true }));
+        throw err;
+      }
     },
     [
+      dispatch,
       softDeleteFolder,
       docMetaById,
       canvasMetaById,
@@ -641,38 +671,47 @@ export default function FileListPage({
       }
 
       // Copy mode: duplicate docs & canvases into currentFolderId
-      let copied = 0;
-      for (const item of clipItems) {
-        if (item.kind === "doc") {
-          const meta = docMetaById.get(item.id) ?? parseDocMetadata(item.doc.metadata);
-          await createDoc({
-            title: `${item.title} (Copy)`,
-            content: item.doc.content,
-            plainText: item.doc.plainText,
-            metadata: serializeDocMetadata({ ...meta, folderId: currentFolderId }),
-            lastSync: null,
-            status: item.doc.status,
-          }).unwrap();
-          copied++;
-        } else if (item.kind === "canvas") {
-          const meta = canvasMetaById.get(item.id) ?? parseCanvasMetadata(item.canvas.metadata);
-          await createCanvas({
-            title: `${item.title} (Copy)`,
-            scene: item.canvas.scene,
-            metadata: serializeCanvasMetadata({ ...meta, folderId: currentFolderId }),
-            lastSync: null,
-            status: item.canvas.status,
-          });
-          copied++;
-        }
-      }
-      if (copied > 0) {
-        message.success(`Đã sao chép ${copied} mục`);
-      } else {
+      const copyable = clipItems.filter((i) => i.kind === "doc" || i.kind === "canvas");
+      if (copyable.length === 0) {
         message.info("Chỉ hỗ trợ sao chép Doc và Canvas (dùng Ctrl+X để di chuyển thư mục).");
+        return;
+      }
+      dispatch(startActivity({ label: `Đang sao chép ${copyable.length} mục…`, total: copyable.length }));
+      let copied = 0;
+      try {
+        for (const item of copyable) {
+          if (item.kind === "doc") {
+            const meta = docMetaById.get(item.id) ?? parseDocMetadata(item.doc.metadata);
+            await createDoc({
+              title: `${item.title} (Copy)`,
+              content: item.doc.content,
+              plainText: item.doc.plainText,
+              metadata: serializeDocMetadata({ ...meta, folderId: currentFolderId }),
+              lastSync: null,
+              status: item.doc.status,
+            }).unwrap();
+            copied++;
+          } else if (item.kind === "canvas") {
+            const meta = canvasMetaById.get(item.id) ?? parseCanvasMetadata(item.canvas.metadata);
+            await createCanvas({
+              title: `${item.title} (Copy)`,
+              scene: item.canvas.scene,
+              metadata: serializeCanvasMetadata({ ...meta, folderId: currentFolderId }),
+              lastSync: null,
+              status: item.canvas.status,
+            });
+            copied++;
+          }
+          dispatch(advanceActivity({ completed: copied, total: copyable.length }));
+        }
+        dispatch(finishActivity({ label: `Đã sao chép ${copied} mục` }));
+        message.success(`Đã sao chép ${copied} mục`);
+      } catch (err) {
+        dispatch(finishActivity({ label: "Sao chép thất bại", error: true }));
+        throw err;
       }
     },
-    [allItemsByKey, moveItemsToFolder, currentFolderId, docMetaById, canvasMetaById, createDoc, createCanvas]
+    [dispatch, allItemsByKey, moveItemsToFolder, currentFolderId, docMetaById, canvasMetaById, createDoc, createCanvas]
   );
 
   const {
@@ -752,6 +791,7 @@ export default function FileListPage({
   const handleCommitRename = useCallback(
     async (item: UnifiedFileItem, newTitle: string) => {
       setRenamingKey(null);
+      dispatch(startActivity({ label: `Đang đổi tên "${item.title}"…` }));
       try {
         if (item.kind === "folder") {
           await renameFolder(item.id, newTitle);
@@ -784,12 +824,14 @@ export default function FileListPage({
             },
           }).unwrap();
         }
+        dispatch(finishActivity({ label: `Đã đổi tên thành "${newTitle}"` }));
         message.success("Đã đổi tên");
       } catch {
+        dispatch(finishActivity({ label: "Đổi tên thất bại", error: true }));
         message.error("Đổi tên thất bại");
       }
     },
-    [setRenamingKey, renameFolder, updateDoc, updateCanvas]
+    [dispatch, setRenamingKey, renameFolder, updateDoc, updateCanvas]
   );
 
   const handleDragKeysStart = useCallback(

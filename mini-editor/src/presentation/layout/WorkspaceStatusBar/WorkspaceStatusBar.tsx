@@ -10,11 +10,14 @@ import {
   GitBranch,
   Loader2,
   CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import {
   togglePanel,
   toggleActiveSidebar,
   selectPreloadProgress,
+  selectActivityProgress,
+  clearActivity,
 } from "@/presentation/store/appSlice";
 import type { RootState, AppDispatch } from "@/presentation/store";
 import { useGoldenLayout } from "../golden/GoldenLayoutContext";
@@ -27,6 +30,7 @@ export function WorkspaceStatusBar() {
   const panelOpen = useSelector((s: RootState) => s.app.panelOpen);
   const activeSidebar = useSelector((s: RootState) => s.app.activeSidebar);
   const preload = useSelector(selectPreloadProgress);
+  const activity = useSelector(selectActivityProgress);
   const { layout } = useGoldenLayout();
   const [showDoneBadge, setShowDoneBadge] = useState(false);
 
@@ -48,6 +52,15 @@ export function WorkspaceStatusBar() {
     }
     return undefined;
   }, [preload.active, preload.lastCompletedAt]);
+
+  useEffect(() => {
+    if (!activity.active && (activity.status === "done" || activity.status === "error")) {
+      const delay = activity.status === "error" ? 4500 : 3000;
+      const timer = window.setTimeout(() => dispatch(clearActivity()), delay);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [activity.active, activity.status, activity.lastCompletedAt, dispatch]);
 
   let panelCount = 0;
   if (layout?.rootItem) {
@@ -96,8 +109,44 @@ export function WorkspaceStatusBar() {
         )}
       </div>
 
-      {/* Right: background preload progress + panel toggle */}
+      {/* Right: active operation progress + background preload progress + panel toggle */}
       <div className="wsb-right">
+        {activity.active && (
+          <span className="wsb-preload wsb-activity" title={activity.label}>
+            <Loader2 size={11} className="wsb-spin" />
+            <span className="wsb-preload__label">
+              {activity.label}
+              {activity.total > 0 ? ` (${activity.completed}/${activity.total})` : ""}
+            </span>
+            <span className="wsb-preload__bar" aria-hidden="true">
+              {activity.total > 0 ? (
+                <span
+                  className="wsb-preload__fill"
+                  style={{
+                    width: `${Math.min(100, Math.round((activity.completed / activity.total) * 100))}%`,
+                  }}
+                />
+              ) : (
+                <span className="wsb-preload__fill wsb-preload__fill--indeterminate" />
+              )}
+            </span>
+          </span>
+        )}
+
+        {!activity.active && activity.status === "done" && activity.label && (
+          <span className="wsb-item wsb-preload--done" title={activity.label}>
+            <CheckCircle2 size={11} />
+            {activity.label}
+          </span>
+        )}
+
+        {!activity.active && activity.status === "error" && activity.label && (
+          <span className="wsb-item wsb-activity--error" title={activity.label}>
+            <AlertCircle size={11} />
+            {activity.label}
+          </span>
+        )}
+
         {preload.active && (
           <span
             className="wsb-preload"
