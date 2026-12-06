@@ -559,7 +559,7 @@ func (c *GemOpsClient) ListAgyAccounts(ctx context.Context) (map[string]interfac
 }
 
 func (c *GemOpsClient) GetAgyAccountUsage(ctx context.Context, id string) (map[string]interface{}, error) {
-	path := "/agy/accounts/" + url.PathEscape(strings.TrimSpace(id)) + "/usage"
+	path := "/agy/accounts/usage/" + url.PathEscape(strings.TrimSpace(id))
 	var out map[string]interface{}
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, &out); err != nil {
 		return nil, err
