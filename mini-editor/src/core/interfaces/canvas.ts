@@ -18,6 +18,7 @@ export interface CanvasDto {
   highlights?: Record<string, string[]> | null;
   backendUuid?: string | null;
   slug?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface CanvasRequest {
@@ -28,16 +29,19 @@ export interface CanvasRequest {
   status: CanvasStatus;
   backendUuid?: string | null;
   slug?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface CanvasMetadata {
   starred: boolean;
   tags: string[];
   thumbnail: string | null;
+  folderId?: string | null;
+  deletedAt?: string | null;
 }
 
 export function parseCanvasMetadata(raw: string | null): CanvasMetadata {
-  const defaults: CanvasMetadata = { starred: false, tags: [], thumbnail: null };
+  const defaults: CanvasMetadata = { starred: false, tags: [], thumbnail: null, folderId: null, deletedAt: null };
   if (!raw) return defaults;
   try {
     return { ...defaults, ...JSON.parse(raw) };

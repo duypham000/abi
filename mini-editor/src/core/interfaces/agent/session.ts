@@ -24,7 +24,7 @@ export type AgentScenarioId =
 
 export interface WorkspaceContextItem {
   id: string;
-  kind: "doc" | "canvas" | "file" | "git-diff" | "series";
+  kind: "doc" | "canvas" | "file" | "git-diff";
   title: string;
   path?: string;
   subtitle?: string;

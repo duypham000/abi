@@ -229,11 +229,19 @@ export interface WorkspaceManifest {
   items: ManifestItem[];
 }
 
+export interface GitConflictsNormalizedResponse {
+  hasConflict: boolean;
+  conflicts: GitConflictItem[];
+  aheadCount: number;
+  behindCount: number;
+}
+
 export interface CheckFileStatusRequest {
   file_path: string;
   content?: string;
   remote?: string;
   branch?: string;
+  fetch_remote?: boolean;
 }
 
 export interface CheckFileStatusResponse {
@@ -246,6 +254,9 @@ export interface CheckFileStatusResponse {
   ahead_commits: number;
   behind_commits: number;
   status: "clean" | "modified" | "untracked" | "conflict" | "behind";
+  base_content?: string;
+  ours_content?: string;
+  theirs_content?: string;
 }
 
 export interface WorkspaceItemStatus {

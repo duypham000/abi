@@ -1,6 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 
-export type SidebarKey = "features" | "docs" | "series" | "demo" | "git";
+export type SidebarKey = "features" | "docs" | "demo" | "git";
 
 /**
  * Connectivity state machine:
@@ -19,6 +19,15 @@ export interface PreloadProgressState {
   lastCompletedAt: number | null;
 }
 
+export interface ActivityProgressState {
+  active: boolean;
+  label: string;
+  total: number;
+  completed: number;
+  status: "idle" | "running" | "done" | "error";
+  lastCompletedAt: number | null;
+}
+
 interface AppState {
   theme: "light";
   sidebarOpen: boolean;
@@ -28,6 +37,7 @@ interface AppState {
   pageTitle: string;
   connectivity: Connectivity;
   preload: PreloadProgressState;
+  activity: ActivityProgressState;
 }
 
 const initialState: AppState = {
@@ -43,6 +53,14 @@ const initialState: AppState = {
     total: 0,
     completed: 0,
     currentLabel: "",
+    lastCompletedAt: null,
+  },
+  activity: {
+    active: false,
+    label: "",
+    total: 0,
+    completed: 0,
+    status: "idle",
     lastCompletedAt: null,
   },
 };
@@ -168,6 +186,44 @@ const appSlice = createSlice({
         lastCompletedAt: Date.now(),
       };
     },
+
+    // Foreground/user-triggered operation progress (file move, copy, delete, import, etc.)
+    startActivity(state, action: PayloadAction<{ label: string; total?: number }>) {
+      state.activity = {
+        active: true,
+        label: action.payload.label,
+        total: action.payload.total ?? 0,
+        completed: 0,
+        status: "running",
+        lastCompletedAt: state.activity.lastCompletedAt,
+      };
+    },
+
+    advanceActivity(state, action: PayloadAction<{ completed: number; total?: number; label?: string }>) {
+      state.activity.active = true;
+      state.activity.status = "running";
+      state.activity.completed = action.payload.completed;
+      if (action.payload.total !== undefined) state.activity.total = action.payload.total;
+      if (action.payload.label !== undefined) state.activity.label = action.payload.label;
+    },
+
+    finishActivity(state, action: PayloadAction<{ label?: string; error?: boolean } | undefined>) {
+      const isErr = Boolean(action.payload?.error);
+      state.activity = {
+        active: false,
+        label: action.payload?.label ?? state.activity.label,
+        total: state.activity.total,
+        completed: state.activity.total,
+        status: isErr ? "error" : "done",
+        lastCompletedAt: Date.now(),
+      };
+    },
+
+    clearActivity(state) {
+      state.activity.status = "idle";
+      state.activity.active = false;
+      state.activity.label = "";
+    },
   },
 });
 
@@ -179,6 +235,7 @@ export const {
   setConnectivity, connectionLost, goOffline, startReconnecting, backOnline,
   setOnline,
   startPreload, advancePreload, finishPreload,
+  startActivity, advanceActivity, finishActivity, clearActivity,
 } = appSlice.actions;
 
 export default appSlice.reducer;
@@ -197,3 +254,5 @@ export const selectIsOfflineMode = (s: RootState): boolean =>
   s.app.connectivity === "offline" || s.app.connectivity === "reconnecting";
 
 export const selectPreloadProgress = (s: RootState): PreloadProgressState => s.app.preload;
+
+export const selectActivityProgress = (s: RootState): ActivityProgressState => s.app.activity;

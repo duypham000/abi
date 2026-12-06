@@ -22,12 +22,11 @@ type Module struct {
 	DocsHandler   *delivery.DocsHandler
 	CanvasHandler *delivery.CanvasHandler
 	YjsHandler    *delivery.YjsHandler
-	SeriesHandler *delivery.SeriesHandler
 }
 
 func InitModule(db *gorm.DB, yjsSecret string, wsURL ...string) *Module {
 	// Auto migrate entities
-	_ = db.AutoMigrate(&domain.Doc{}, &domain.Canvas{}, &domain.DocRevision{}, &domain.YjsUpdate{}, &domain.Series{})
+	_ = db.AutoMigrate(&domain.Doc{}, &domain.Canvas{}, &domain.DocRevision{}, &domain.YjsUpdate{})
 
 	docRepo := repository.NewDocRepository(db)
 	canvasRepo := repository.NewCanvasRepository(db)
@@ -42,7 +41,6 @@ func InitModule(db *gorm.DB, yjsSecret string, wsURL ...string) *Module {
 	docsHandler := delivery.NewDocsHandler(docsService)
 	canvasHandler := delivery.NewCanvasHandler(canvasService)
 	yjsHandler := delivery.NewYjsHandler(yjsService)
-	seriesHandler := delivery.NewSeriesHandler(db)
 
 	return &Module{
 		DocRepo:       docRepo,
@@ -55,28 +53,10 @@ func InitModule(db *gorm.DB, yjsSecret string, wsURL ...string) *Module {
 		DocsHandler:   docsHandler,
 		CanvasHandler: canvasHandler,
 		YjsHandler:    yjsHandler,
-		SeriesHandler: seriesHandler,
 	}
 }
 
 func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JWTManager) {
-	// Series endpoints (registered at both /series and /base/series for compatibility)
-	registerSeriesRoutes := func(g *gin.RouterGroup) {
-		sg := g.Group("/series")
-		sg.Use(security.AuthMiddleware(jwtManager))
-		{
-			sg.GET("", m.SeriesHandler.ListSeries)
-			sg.GET("/list", m.SeriesHandler.ListSeries)
-			sg.GET("/search", m.SeriesHandler.SearchSeries)
-			sg.GET("/:id", m.SeriesHandler.GetSeriesByID)
-			sg.POST("", m.SeriesHandler.CreateSeries)
-			sg.PUT("/:id", m.SeriesHandler.UpdateSeries)
-			sg.DELETE("/:id", m.SeriesHandler.DeleteSeries)
-		}
-	}
-
-	registerSeriesRoutes(router)
-
 	// Docs endpoints
 	docsGroup := router.Group("/docs")
 	{
@@ -88,6 +68,8 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 		protected.Use(security.AuthMiddleware(jwtManager))
 		{
 			protected.POST("", m.DocsHandler.CreateDoc)
+			protected.POST("/batch/move", m.DocsHandler.BatchMoveDocs)
+			protected.POST("/batch/delete", m.DocsHandler.BatchDeleteDocs)
 			protected.POST("/sync-from-git", m.DocsHandler.SyncFromGit)
 			protected.POST("/sync/push", m.DocsHandler.SyncPushLocal)
 			protected.GET("/sync/pull", m.DocsHandler.SyncPullRemote)
@@ -108,6 +90,8 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 	canvasGroup.Use(security.AuthMiddleware(jwtManager))
 	{
 		canvasGroup.POST("", m.CanvasHandler.CreateCanvas)
+		canvasGroup.POST("/batch/metadata", m.CanvasHandler.BatchUpdateMetadata)
+		canvasGroup.POST("/batch/delete", m.CanvasHandler.BatchDeleteCanvases)
 		canvasGroup.GET("", m.CanvasHandler.ListCanvases)
 		canvasGroup.GET("/list", m.CanvasHandler.ListCanvases)
 		canvasGroup.GET("/search", m.CanvasHandler.ListCanvases)

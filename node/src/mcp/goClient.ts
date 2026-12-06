@@ -33,14 +33,6 @@ export interface CanvasDto {
   updated_at: string;
 }
 
-export interface SeriesDto {
-  id: number;
-  name: string;
-  description?: string | null;
-  createdDate?: string;
-  lastModifiedDate?: string;
-}
-
 export interface PageResponse<T> {
   items: T[];
   total_items: number;
@@ -200,42 +192,6 @@ export class GoClient {
     return this.requestJson<any>(
       `/yjs/revision/${encodeURIComponent(id)}/reconstruct?version=${version}`,
     );
-  }
-
-  // --- Series ---
-  async listSeries(params: { search?: string; page?: number; size?: number } = {}): Promise<any> {
-    if (params.search) {
-      return this.requestJson<any>(
-        `/series/search?q=${encodeURIComponent(params.search)}`,
-        {},
-        false,
-      );
-    }
-    const qs = new URLSearchParams();
-    qs.set('page', String(params.page ?? 0));
-    qs.set('size', String(params.size ?? 20));
-    return this.requestJson<any>(`/series?${qs.toString()}`, {}, false);
-  }
-
-  async createSeries(body: { name: string; description?: string }): Promise<SeriesDto> {
-    return this.requestJson<SeriesDto>('/series', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-  }
-
-  async updateSeries(
-    id: number,
-    body: { name?: string; description?: string },
-  ): Promise<SeriesDto> {
-    return this.requestJson<SeriesDto>(`/series/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    });
-  }
-
-  async deleteSeries(id: number): Promise<void> {
-    await this.requestJson<null>(`/series/${id}`, { method: 'DELETE' });
   }
 
   // --- Canvases ---

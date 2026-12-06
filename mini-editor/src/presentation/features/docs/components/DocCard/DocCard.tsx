@@ -84,16 +84,6 @@ export default function DocCard({
         </div>
 
         <div className="doc-card-submeta">
-          <div className="doc-card-series">
-            {doc.seriesName ? (
-              <span className="doc-card-badge doc-card-badge--series" title={doc.seriesName}>
-                {doc.seriesName}
-              </span>
-            ) : (
-              <span className="doc-card-empty-cell">—</span>
-            )}
-          </div>
-
           <div className="doc-card-status">
             <span className={`doc-card-badge ${isPublished ? "doc-card-badge--published" : "doc-card-badge--draft"}`}>
               {isPublished ? "Published" : "Draft"}

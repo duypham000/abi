@@ -205,7 +205,6 @@ export interface DocLocalHashFields {
   title?: string | null;
   content?: string | null;
   metadata?: string | null;
-  seriesId?: number | null;
   status?: number | string | null;
 }
 
@@ -216,7 +215,7 @@ export interface DocRemoteHashFields {
 }
 
 /**
- * Hash toàn bộ trạng thái lưu ở SQLite local (bao gồm metadata & seriesId).
+ * Hash toàn bộ trạng thái lưu ở SQLite local (bao gồm metadata).
  */
 export function computeDocLocalHashSync(fields: DocLocalHashFields): string {
   return sha256Sync(
@@ -224,7 +223,6 @@ export function computeDocLocalHashSync(fields: DocLocalHashFields): string {
       title: fields.title ?? "",
       content: canonicalizeDocContent(fields.content),
       metadata: canonicalizeDocMetadata(fields.metadata),
-      seriesId: fields.seriesId ?? null,
       status: normalizeDocStatusValue(fields.status),
     })
   );
@@ -232,7 +230,7 @@ export function computeDocLocalHashSync(fields: DocLocalHashFields): string {
 
 /**
  * Hash đúng tập trường mà Go backend lưu (title, content, status) để không lệch giả
- * khi chỉ sửa metadata/series cục bộ.
+ * khi chỉ sửa metadata cục bộ.
  */
 export function computeDocRemoteHashSync(fields: DocRemoteHashFields): string {
   return sha256Sync(

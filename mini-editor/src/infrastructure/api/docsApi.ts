@@ -91,7 +91,7 @@ export const docsApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
     listDocs: builder.query<
       PageResult<DocDto>,
-      { seriesId?: number; page?: number; size?: number; sortBy?: string; sortDirection?: string } | void
+      { page?: number; size?: number; sortBy?: string; sortDirection?: string } | void
     >({
       queryFn: async (args, api, _extraOptions, fetchWithBaseQuery) => {
         if (isTauri()) {
@@ -104,10 +104,10 @@ export const docsApi = baseApi.injectEndpoints({
               try {
                 const token = await getAccessToken();
                 if (token && token !== "local-standalone-token") {
-                  const { seriesId, page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
+                  const { page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
                   const res = await fetchWithBaseQuery({
                     url: "/docs/list",
-                    params: { seriesId, page: page + 1, page_size: size, size, sortBy, sortDirection },
+                    params: { page: page + 1, page_size: size, size, sortBy, sortDirection },
                   });
                   if (res.data && typeof res.data === "object" && "items" in (res.data as Record<string, unknown>)) {
                     const items = (res.data as PageResult<DocDto>).items;
@@ -141,10 +141,10 @@ export const docsApi = baseApi.injectEndpoints({
             return { error: { status: 500, statusText: String(err), data: String(err) } };
           }
         }
-        const { seriesId, page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
+        const { page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
         const result = await fetchWithBaseQuery({
           url: "/docs/list",
-          params: { seriesId, page: page + 1, page_size: size, size, sortBy, sortDirection },
+          params: { page: page + 1, page_size: size, size, sortBy, sortDirection },
         });
         return result.data
           ? { data: result.data as PageResult<DocDto> }
@@ -155,7 +155,7 @@ export const docsApi = baseApi.injectEndpoints({
 
     lazyDocs: builder.query<
       ScrollResult<DocDto>,
-      { seriesId?: number; lastId?: number; size?: number } | void
+      { lastId?: number; size?: number } | void
     >({
       queryFn: async (args, _api, _extraOptions, fetchWithBaseQuery) => {
         if (isTauri()) {
@@ -166,10 +166,10 @@ export const docsApi = baseApi.injectEndpoints({
             return { error: { status: 500, statusText: String(err), data: String(err) } };
           }
         }
-        const { seriesId, lastId, size = 20 } = args || {};
+        const { lastId, size = 20 } = args || {};
         const result = await fetchWithBaseQuery({
           url: "/docs/lazy",
-          params: { seriesId, lastId, size },
+          params: { lastId, size },
         });
         return result.data
           ? { data: result.data as ScrollResult<DocDto> }
@@ -336,7 +336,6 @@ export const docsApi = baseApi.injectEndpoints({
               const normalized = normalizeRemoteDoc(result.data);
               const finalDoc: DocDto = {
                 ...normalized,
-                seriesId: body.seriesId ?? normalized.seriesId ?? null,
                 metadata: body.metadata ?? normalized.metadata ?? null,
                 remoteStatus: "online",
               };
@@ -877,6 +876,89 @@ export const docsApi = baseApi.injectEndpoints({
       }),
       transformResponse: (res: any) => res.data ?? res,
     }),
+    batchMoveDocs: builder.mutation<
+      { affected: number },
+      { items: { id: number; body: DocRequest }[]; targetFolderId: string | null }
+    >({
+      queryFn: async ({ items, targetFolderId }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (items.length === 0) return { data: { affected: 0 } };
+        const backendUuids: string[] = [];
+        if (isTauri()) {
+          const updated = await Promise.all(
+            items.map(async ({ id, body }) => {
+              bumpDocEpoch(id);
+              try {
+                return await updateDocInSqlite(id, body);
+              } catch {
+                return null;
+              }
+            })
+          );
+          for (const d of updated) {
+            if (d?.backendUuid) backendUuids.push(d.backendUuid);
+          }
+        } else {
+          for (const it of items) {
+            if (it.body.backendUuid) backendUuids.push(it.body.backendUuid);
+            else backendUuids.push(String(it.id));
+          }
+        }
+
+        if (backendUuids.length > 0) {
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token") {
+              await fetchWithBaseQuery({
+                url: "/docs/batch/move",
+                method: "POST",
+                body: { ids: backendUuids, parent_id: targetFolderId },
+              });
+            }
+          } catch {
+            // Local SQLite already updated; outbox/sync will reconcile
+          }
+        }
+        return { data: { affected: items.length } };
+      },
+      invalidatesTags: ["Doc"],
+    }),
+    batchDeleteDocs: builder.mutation<
+      { affected: number },
+      { ids: number[]; backendUuids?: string[]; scope?: DeleteScope }
+    >({
+      queryFn: async ({ ids, backendUuids = [], scope = "both" }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (ids.length === 0) return { data: { affected: 0 } };
+        if (isTauri() && (scope === "local" || scope === "both")) {
+          await Promise.all(
+            ids.map(async (id) => {
+              bumpDocEpoch(id);
+              try {
+                await deleteDocFromSqlite(id);
+              } catch {
+                // ignore individual missing rows
+              }
+            })
+          );
+        }
+        if (scope === "server" || scope === "both") {
+          const remoteIds = backendUuids.length > 0 ? backendUuids : ids.map(String);
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token" && remoteIds.length > 0) {
+              await fetchWithBaseQuery({
+                url: "/docs/batch/delete",
+                method: "POST",
+                body: { ids: remoteIds },
+              });
+            }
+          } catch {
+            // ignore offline error
+          }
+        }
+        return { data: { affected: ids.length } };
+      },
+      invalidatesTags: ["Doc"],
+    }),
   }),
   overrideExisting: false,
 });
@@ -906,4 +988,6 @@ export const {
   useLazySyncPullRemoteQuery,
   useRestoreDocsFromServerMutation,
   useGetYjsTokenQuery,
+  useBatchMoveDocsMutation,
+  useBatchDeleteDocsMutation,
 } = docsApi;

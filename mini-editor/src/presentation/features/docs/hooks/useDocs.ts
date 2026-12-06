@@ -9,12 +9,10 @@ import type { DocRequest } from "@/core/interfaces/docs";
 export function useDocs(
   page = 0,
   size = 20,
-  seriesId?: number,
   sortBy?: string,
   sortDirection?: string
 ) {
   const { data, isLoading, isFetching, refetch } = useListDocsQuery({
-    seriesId,
     page,
     size,
     sortBy,

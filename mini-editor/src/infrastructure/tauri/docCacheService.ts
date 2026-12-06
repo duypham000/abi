@@ -108,7 +108,6 @@ function rowToDocDto(r: LocalDoc): DocDto {
     content: r.content,
     plainText: r.plain_text,
     metadata: r.metadata,
-    seriesId: r.series_id ?? null,
     status: normalizeDocStatus(r.status),
     lastSync: r.last_synced,
     createdBy: null,
@@ -131,7 +130,6 @@ function computeRowSyncState(row: LocalDoc): {
     title: row.title,
     content: row.content,
     metadata: row.metadata,
-    seriesId: row.series_id ?? null,
     status: row.status,
   });
   const remoteHash = computeDocRemoteHashSync({
@@ -150,10 +148,10 @@ function computeRowSyncState(row: LocalDoc): {
 }
 
 const DOC_SELECT_COLS =
-  "local_id, backend_id, backend_uuid, slug, title, content, metadata, plain_text, yjs_state, series_id, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
+  "local_id, backend_id, backend_uuid, slug, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
 
 const DOC_SUMMARY_COLS =
-  "local_id, backend_id, backend_uuid, slug, title, NULL AS content, metadata, NULL AS plain_text, NULL AS yjs_state, series_id, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
+  "local_id, backend_id, backend_uuid, slug, title, NULL AS content, metadata, NULL AS plain_text, NULL AS yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
 
 function extractNumericDocId(val: unknown): number | null {
   if (typeof val === "number" && Number.isFinite(val) && val > 0) return val;
@@ -316,8 +314,6 @@ function resolveSqliteOrderBy(sortBy?: string, sortDirection?: string): string {
   switch (sortBy) {
     case "title":
       return `LOWER(title) ${dir}, COALESCE(backend_id, 0) DESC, local_id DESC`;
-    case "series":
-      return `CASE WHEN series_id IS NULL THEN 1 ELSE 0 END ASC, series_id ${dir}, COALESCE(strftime('%s', updated_at), 0) DESC, COALESCE(backend_id, 0) DESC`;
     case "status":
       return `status ${dir}, COALESCE(strftime('%s', updated_at), 0) DESC, COALESCE(backend_id, 0) DESC`;
     case "updatedAt":
@@ -330,7 +326,6 @@ function resolveSqliteOrderBy(sortBy?: string, sortDirection?: string): string {
 export async function listDocsFromSqlite(params?: {
   page?: number;
   size?: number;
-  seriesId?: number;
   includeContent?: boolean;
   sortBy?: string;
   sortDirection?: string;
@@ -345,21 +340,11 @@ export async function listDocsFromSqlite(params?: {
   const offset = page * size;
   const orderBy = resolveSqliteOrderBy(params?.sortBy, params?.sortDirection);
 
-  let rows: LocalDoc[];
-  let countRows: { cnt: number }[];
-  if (params?.seriesId) {
-    countRows = await db.select(`SELECT COUNT(*) AS cnt FROM docs WHERE series_id = ?`, [params.seriesId]);
-    rows = await db.select(
-      `SELECT ${cols} FROM docs WHERE series_id = ? ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
-      [params.seriesId, size, offset]
-    );
-  } else {
-    countRows = await db.select(`SELECT COUNT(*) AS cnt FROM docs`);
-    rows = await db.select(
-      `SELECT ${cols} FROM docs ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
-      [size, offset]
-    );
-  }
+  const countRows: { cnt: number }[] = await db.select(`SELECT COUNT(*) AS cnt FROM docs`);
+  const rows: LocalDoc[] = await db.select(
+    `SELECT ${cols} FROM docs ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+    [size, offset]
+  );
   const total = Number(countRows?.[0]?.cnt ?? rows.length);
   const items = rows.map(rowToDocDto);
   return {
@@ -423,15 +408,14 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
   const content = req.content ?? null;
   const metadata = req.metadata ?? null;
   const plainText = req.plainText ?? null;
-  const seriesId = req.seriesId ?? null;
   const status = normalizeDocStatus(req.status);
-  const localHash = computeDocLocalHashSync({ title, content, metadata, seriesId, status });
+  const localHash = computeDocLocalHashSync({ title, content, metadata, status });
 
   if (db) {
     await db.execute(
-      `INSERT INTO docs (local_id, backend_id, slug, title, content, metadata, plain_text, series_id, status, updated_at, is_dirty, content_hash, synced_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
-      [localId, nextId, slug, title, content, metadata, plainText, seriesId, status, ts, localHash]
+      `INSERT INTO docs (local_id, backend_id, slug, title, content, metadata, plain_text, status, updated_at, is_dirty, content_hash, synced_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+      [localId, nextId, slug, title, content, metadata, plainText, status, ts, localHash]
     );
   }
 
@@ -443,7 +427,6 @@ export async function createDocInSqlite(req: DocRequest): Promise<DocDto> {
     content,
     plainText,
     metadata,
-    seriesId,
     status,
     lastSync: ts,
     createdBy: null,
@@ -468,14 +451,12 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
       const mergedContent = req.content !== undefined ? req.content : existingRow.content;
       const mergedMetadata = req.metadata !== undefined ? req.metadata : existingRow.metadata;
       const mergedPlainText = req.plainText !== undefined ? req.plainText : existingRow.plain_text;
-      const mergedSeriesId = "seriesId" in req ? (req.seriesId ?? null) : (existingRow.series_id ?? null);
       const mergedStatus = normalizedStatus ?? normalizeDocStatus(existingRow.status);
 
       const localHash = computeDocLocalHashSync({
         title: mergedTitle,
         content: mergedContent,
         metadata: mergedMetadata,
-        seriesId: mergedSeriesId,
         status: mergedStatus,
       });
       const remoteHash = computeDocRemoteHashSync({
@@ -492,7 +473,6 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
            content = ?,
            metadata = ?,
            plain_text = ?,
-           series_id = ?,
            status = ?,
            slug = COALESCE(NULLIF(slug, ''), ?),
            content_hash = ?,
@@ -505,7 +485,6 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
           mergedContent,
           mergedMetadata,
           mergedPlainText,
-          mergedSeriesId,
           mergedStatus,
           req.slug || existingRow.local_id,
           localHash,
@@ -527,7 +506,6 @@ export async function updateDocInSqlite(id: number, req: DocRequest): Promise<Do
     content: req.content ?? null,
     plainText: req.plainText ?? null,
     metadata: req.metadata ?? null,
-    seriesId: req.seriesId ?? null,
     status: normalizeDocStatus(req.status),
     lastSync: ts,
     createdBy: null,
@@ -658,15 +636,14 @@ export async function cacheDoc(
     const sameTitle = (doc.title || "Untitled") === (existing.title || "Untitled");
     const sameContent = doc.content === undefined || doc.content === existing.content;
     const sameStatus = normalizeDocStatus(doc.status) === normalizeDocStatus(existing.status);
-    const sameSeries = doc.seriesId === undefined || doc.seriesId === null || doc.seriesId === (existing.series_id ?? null);
     const sameUuid = !uuid || uuid === existing.backend_uuid;
     const sameSlug = !slug || slug === existing.slug;
     const sameSyncHash = !uuid || existing.synced_hash === sync.remoteHash;
-    if (sameTitle && sameContent && sameStatus && sameSeries && sameUuid && sameSlug && sameSyncHash && !timestampDiffers) {
+    if (sameTitle && sameContent && sameStatus && sameUuid && sameSlug && sameSyncHash && !timestampDiffers) {
       return false;
     }
 
-    if (sameTitle && sameContent && sameStatus && sameSeries && sameUuid && sameSlug && sameSyncHash && timestampDiffers && remoteUpdatedAt) {
+    if (sameTitle && sameContent && sameStatus && sameUuid && sameSlug && sameSyncHash && timestampDiffers && remoteUpdatedAt) {
       await db.execute(
         "UPDATE docs SET updated_at = ?, last_synced = COALESCE(?, last_synced) WHERE local_id = ?",
         [remoteUpdatedAt, remoteLastSync, existing.local_id]
@@ -686,7 +663,6 @@ export async function cacheDoc(
   if (doc.metadata !== undefined && doc.metadata !== null) fieldsToSave.metadata = doc.metadata;
   if (doc.plainText !== undefined && doc.plainText !== null) fieldsToSave.plainText = doc.plainText;
   if (doc.yjsState !== undefined && doc.yjsState !== null) fieldsToSave.yjsState = doc.yjsState;
-  if (doc.seriesId !== undefined && doc.seriesId !== null) fieldsToSave.seriesId = doc.seriesId;
 
   await saveDocLocally(
     targetKey,
@@ -719,7 +695,7 @@ export async function getCachedDocWithDirty(backendId: number): Promise<{ doc: D
 
 export async function isContentChanged(
   backendId: number,
-  fields: { title?: string | null; content?: string | null; metadata?: string | null; seriesId?: number | null; status?: number | string | null }
+  fields: { title?: string | null; content?: string | null; metadata?: string | null; status?: number | string | null }
 ): Promise<boolean> {
   const db = await docDb();
   if (!db) return true;
@@ -729,14 +705,12 @@ export async function isContentChanged(
     title: row.title,
     content: row.content,
     metadata: row.metadata,
-    seriesId: row.series_id ?? null,
     status: row.status,
   });
   const newHash = computeDocLocalHashSync({
     title: fields.title !== undefined ? fields.title : row.title,
     content: fields.content !== undefined ? fields.content : row.content,
     metadata: fields.metadata !== undefined ? fields.metadata : row.metadata,
-    seriesId: "seriesId" in fields ? (fields.seriesId ?? null) : (row.series_id ?? null),
     status: fields.status !== undefined && fields.status !== null ? fields.status : row.status,
   });
   return currentLocalHash !== newHash;
@@ -751,7 +725,6 @@ export async function saveDocLocally(
     plainText?: string | null;
     status?: number | string;
     yjsState?: string | null;
-    seriesId?: number | null;
     backendUuid?: string | null;
     slug?: string | null;
   },
@@ -781,7 +754,6 @@ export async function saveDocLocally(
     const mergedMetadata = fields.metadata !== undefined ? fields.metadata : existing.metadata;
     const mergedPlainText = fields.plainText !== undefined ? fields.plainText : existing.plain_text;
     const mergedYjsState = fields.yjsState !== undefined ? fields.yjsState : existing.yjs_state;
-    const mergedSeriesId = "seriesId" in fields ? (fields.seriesId ?? null) : (existing.series_id ?? null);
     const mergedStatus = normalizedStatus ?? normalizeDocStatus(existing.status);
     const resolvedUuid = uuid ?? existing.backend_uuid ?? null;
 
@@ -789,7 +761,6 @@ export async function saveDocLocally(
       title: mergedTitle,
       content: mergedContent,
       metadata: mergedMetadata,
-      seriesId: mergedSeriesId,
       status: mergedStatus,
     });
     const remoteHash = computeDocRemoteHashSync({
@@ -816,7 +787,6 @@ export async function saveDocLocally(
          metadata = ?,
          plain_text = ?,
          yjs_state = ?,
-         series_id = ?,
          status = ?,
          backend_uuid = COALESCE(?, backend_uuid),
          slug = COALESCE(?, slug),
@@ -832,7 +802,6 @@ export async function saveDocLocally(
         mergedMetadata,
         mergedPlainText,
         mergedYjsState,
-        mergedSeriesId,
         mergedStatus,
         uuid,
         slug,
@@ -856,10 +825,9 @@ export async function saveDocLocally(
     const metadata = fields.metadata ?? null;
     const plainText = fields.plainText ?? null;
     const yjsState = fields.yjsState ?? null;
-    const seriesId = fields.seriesId ?? null;
     const status = normalizeDocStatus(fields.status);
 
-    const localHash = computeDocLocalHashSync({ title, content, metadata, seriesId, status });
+    const localHash = computeDocLocalHashSync({ title, content, metadata, status });
     const remoteHash = computeDocRemoteHashSync({ title, content, status });
 
     let nextSyncedHash: string | null = null;
@@ -873,8 +841,8 @@ export async function saveDocLocally(
     const isDirtyInt = opts.isDirty === true || derivedDirty ? 1 : 0;
 
     await db.execute(
-      `INSERT INTO docs (local_id, backend_id, title, content, metadata, plain_text, yjs_state, series_id, status, last_synced, updated_at, is_dirty, backend_uuid, slug, content_hash, synced_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO docs (local_id, backend_id, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, backend_uuid, slug, content_hash, synced_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         localId,
         resolvedNumId,
@@ -883,7 +851,6 @@ export async function saveDocLocally(
         metadata,
         plainText,
         yjsState,
-        seriesId,
         status,
         nextSyncedHash ? resolvedLastSynced : null,
         resolvedUpdatedAt,
@@ -953,7 +920,6 @@ export async function linkRemoteDocToLocal(
       title: mergedTitle,
       content: mergedContent,
       metadata: existing.metadata,
-      seriesId: existing.series_id ?? null,
       status: mergedStatus,
     });
     const remoteHash = computeDocRemoteHashSync({

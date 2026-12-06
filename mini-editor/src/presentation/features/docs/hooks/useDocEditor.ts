@@ -46,7 +46,6 @@ export interface DocEditableSnapshot {
   content: string | null;
   plainText: string | null;
   metadata: string | null;
-  seriesId: number | null;
   status: 0 | 1;
 }
 
@@ -74,7 +73,6 @@ function snapshotFromDoc(d: DocDto): DocEditableSnapshot {
     content: d.content ?? null,
     plainText: d.plainText ?? null,
     metadata: d.metadata ?? null,
-    seriesId: d.seriesId ?? null,
     status: normalizeDocStatusValue(d.status),
   };
 }
@@ -85,7 +83,6 @@ function buildRequestFromSnapshot(snap: DocEditableSnapshot): DocRequest {
     content: snap.content,
     plainText: snap.plainText,
     metadata: snap.metadata,
-    seriesId: snap.seriesId,
     lastSync: new Date().toISOString(),
     status: snap.status,
     // yhub worker persists the Y.Doc; never send full state over REST.
@@ -1050,22 +1047,6 @@ export function useDocEditor(
     [id, skip, syncDocToRtkCache, applySnapshotPatch]
   );
 
-  const handleSeriesIdChange = useCallback(
-    (seriesId: number | null) => {
-      if (!skip && id > 0) {
-        syncDocToRtkCache(id, { seriesId });
-      }
-      applySnapshotPatch(
-        { seriesId },
-        {
-          localDebounceMs: LOCAL_META_DEBOUNCE_MS,
-          remoteDebounceMs: REMOTE_META_DEBOUNCE_MS,
-        }
-      );
-    },
-    [id, skip, syncDocToRtkCache, applySnapshotPatch]
-  );
-
   const runWithSaveStatus = useCallback(
     async (fn: () => Promise<unknown>) => {
       setExternalSavingCount((c) => c + 1);
@@ -1106,7 +1087,6 @@ export function useDocEditor(
       handleBlocksChange: noop as (blocks: any[], meta?: BlockNoteChangeMeta) => void,
       handleTitleChange: noop as (title: string) => void,
       handleMetadataChange: noop as (meta: DocMetadata) => void,
-      handleSeriesIdChange: noop as (seriesId: number | null) => void,
       triggerSave: noop,
       runWithSaveStatus: noop as typeof runWithSaveStatus,
       getLatestSnapshot: () => null,
@@ -1140,7 +1120,6 @@ export function useDocEditor(
     handleBlocksChange,
     handleTitleChange,
     handleMetadataChange,
-    handleSeriesIdChange,
     triggerSave,
     runWithSaveStatus,
     getLatestSnapshot,

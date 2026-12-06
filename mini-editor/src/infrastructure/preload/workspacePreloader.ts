@@ -29,7 +29,6 @@ import {
 } from "@/infrastructure/tauri/resourceCacheService";
 import { authApi } from "@/infrastructure/api/authApi";
 import { docsApi } from "@/infrastructure/api/docsApi";
-import { seriesApi } from "@/infrastructure/api/seriesApi";
 import { canvasApi } from "@/infrastructure/api/canvasApi";
 import { githubApi } from "@/infrastructure/api/githubApi";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
@@ -141,9 +140,9 @@ export async function runWorkspacePreloader(
 
       await Promise.allSettled(step1Tasks);
 
-      // ── Step 2: Docs & Series ───────────────────────────────────────────────
+      // ── Step 2: Docs ────────────────────────────────────────────────────────
       store.dispatch(
-        advancePreload({ completed: 1, currentLabel: "Tài liệu & Series" })
+        advancePreload({ completed: 1, currentLabel: "Tài liệu" })
       );
 
       await Promise.allSettled([
@@ -152,18 +151,6 @@ export async function runWorkspacePreloader(
             .dispatch(
               docsApi.endpoints.listDocs.initiate(
                 { page: 0, size: 20 },
-                { forceRefetch: forceRemote }
-              )
-            )
-            .catch(() => null),
-          STEP_TIMEOUT_MS,
-          null
-        ),
-        withTimeout(
-          store
-            .dispatch(
-              seriesApi.endpoints.listSeries.initiate(
-                { page: 0, size: 50 },
                 { forceRefetch: forceRemote }
               )
             )
@@ -315,7 +302,6 @@ export async function runWorkspacePreloader(
       await Promise.allSettled([
         import("@/presentation/features/docs/pages/DocEditorPage"),
         import("@/presentation/features/canvas/pages/CanvasEditorPage"),
-        import("@/presentation/features/series/pages/SeriesDetailPanel"),
         preloadWorkflowPanel(),
         preloadAgentSecondaryTabs(),
       ]);

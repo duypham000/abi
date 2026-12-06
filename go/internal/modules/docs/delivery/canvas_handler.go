@@ -114,11 +114,51 @@ func (h *CanvasHandler) ListCanvases(c *gin.Context) {
 		search = c.Query("q")
 	}
 
-	res, err := h.canvasService.ListCanvases(c.Request.Context(), userID, page, pageSize, search)
+	includeScene := c.Query("include_content") != "false" && c.Query("summary") != "true"
+
+	res, err := h.canvasService.ListCanvasesWithOptions(c.Request.Context(), userID, page, pageSize, search, includeScene)
 	if err != nil {
 		response.InternalServerError(c, "Failed to list canvases", err)
 		return
 	}
 
 	response.OK(c, "Canvases list retrieved", res)
+}
+
+func (h *CanvasHandler) BatchUpdateMetadata(c *gin.Context) {
+	userIDVal, _ := c.Get(security.CtxUserID)
+	userID, _ := userIDVal.(string)
+
+	var req dto.BatchUpdateCanvasesMetadataRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid batch metadata request", err)
+		return
+	}
+
+	affected, err := h.canvasService.BatchUpdateMetadata(c.Request.Context(), userID, req.Items)
+	if err != nil {
+		response.InternalServerError(c, "Failed to batch update canvases", err)
+		return
+	}
+
+	response.OK(c, "Canvases updated successfully", dto.BatchActionResponse{Affected: affected})
+}
+
+func (h *CanvasHandler) BatchDeleteCanvases(c *gin.Context) {
+	userIDVal, _ := c.Get(security.CtxUserID)
+	userID, _ := userIDVal.(string)
+
+	var req dto.BatchDeleteCanvasesRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid batch delete request", err)
+		return
+	}
+
+	affected, err := h.canvasService.BatchDeleteCanvases(c.Request.Context(), userID, req.IDs)
+	if err != nil {
+		response.InternalServerError(c, "Failed to batch delete canvases", err)
+		return
+	}
+
+	response.OK(c, "Canvases deleted successfully", dto.BatchActionResponse{Affected: affected})
 }

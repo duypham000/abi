@@ -16,10 +16,10 @@ import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 
 // ── Lazy-loaded panel pages ───────────────────────────────────────────────
 const DashboardPage = lazy(() => import("@/presentation/features/dashboard/pages/DashboardPage"));
-const DocsPage = lazy(() => import("@/presentation/features/docs/pages/DocsPage"));
+const FileListPage = lazy(() => import("@/presentation/features/files/pages/FileListPage/FileListPage"));
+const TrashPage = lazy(() => import("@/presentation/features/files/pages/TrashPage/TrashPage"));
 const DocEditorPage = lazy(() => import("@/presentation/features/docs/pages/DocEditorPage"));
 const DocSyncMergePage = lazy(() => import("@/presentation/features/docs/pages/DocSyncMergePage/DocSyncMergePage"));
-const CanvasListPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasListPage"));
 const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasEditorPage"));
 const SettingsPage = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
 const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
@@ -27,9 +27,6 @@ const TranslatePage = lazy(() => import("@/presentation/features/translate/pages
 const AgentPanelPage = lazy(() => import("@/presentation/features/agent/pages/AgentPanelPage"));
 const AgentPlanPage = lazy(() => import("@/presentation/features/agent/pages/AgentPlanPage"));
 const WorkflowPanelPage = lazy(() => import("@/presentation/features/agent/pages/WorkflowPanelPage"));
-const SeriesDetailPanel = lazy(() =>
-  import("@/presentation/features/series/pages/SeriesDetailPanel").then((m) => ({ default: m.SeriesDetailPanel }))
-);
 
 function PanelSuspense({ children }: { children: React.ReactNode }) {
   return (
@@ -42,10 +39,12 @@ function PanelSuspense({ children }: { children: React.ReactNode }) {
 // ── Component map: panel type → renderer ─────────────────────────────────
 export const componentMap: ComponentMap = {
   [PANEL_TYPES.DASHBOARD]: () => <PanelSuspense><DashboardPage panelMode /></PanelSuspense>,
-  [PANEL_TYPES.DOCS_LIST]: () => <PanelSuspense><DocsPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.FILES_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.TRASH]: () => <PanelSuspense><TrashPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.DOCS_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.DOC_EDITOR]: (state) => <PanelSuspense><DocEditorPage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
   [PANEL_TYPES.DOC_SYNC_MERGE]: (state) => <PanelSuspense><DocSyncMergePage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
-  [PANEL_TYPES.CANVAS_LIST]: () => <PanelSuspense><CanvasListPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.CANVAS_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.CANVAS_EDITOR]: (state) => <PanelSuspense><CanvasEditorPage panelMode canvasIdProp={state.id as number | undefined} /></PanelSuspense>,
   [PANEL_TYPES.SETTINGS]: (state) => <PanelSuspense><SettingsPage panelMode initialSection={state.section as string | undefined} /></PanelSuspense>,
   [PANEL_TYPES.SEARCH]: () => <PanelSuspense><SearchOverlayPage panelMode /></PanelSuspense>,
@@ -73,7 +72,6 @@ export const componentMap: ComponentMap = {
       <WorkflowPanelPage panelMode />
     </PanelSuspense>
   ),
-  [PANEL_TYPES.SERIES_DETAIL]: (state) => <PanelSuspense><SeriesDetailPanel panelMode seriesIdProp={state.id as number | undefined} /></PanelSuspense>,
 };
 
 // ── Walk GL content tree to find ComponentItems ───────────────────────────
@@ -103,7 +101,6 @@ export function useOpenPanel(layout: GoldenLayout | null) {
             type === PANEL_TYPES.DOC_EDITOR ||
             type === PANEL_TYPES.DOC_SYNC_MERGE ||
             type === PANEL_TYPES.CANVAS_EDITOR ||
-            type === PANEL_TYPES.SERIES_DETAIL ||
             type === PANEL_TYPES.AGENT_PLAN;
           const sameId =
             existingId == null

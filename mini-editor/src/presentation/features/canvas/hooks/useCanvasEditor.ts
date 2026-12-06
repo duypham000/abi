@@ -49,7 +49,7 @@ function parseScene(raw: string | null | undefined): CanvasScene {
 export function useCanvasEditor(id: number, autoSave = true) {
   const dispatch = useDispatch<AppDispatch>();
   const isValidId = Number.isFinite(id) && id > 0;
-  const { data, isLoading, isError } = useGetCanvasByIdQuery(id, { skip: !isValidId });
+  const { data, isLoading, isFetching, isError } = useGetCanvasByIdQuery(id, { skip: !isValidId });
   const [updateCanvas] = useUpdateCanvasMutation();
   const [createCanvas] = useCreateCanvasMutation();
 
@@ -296,6 +296,7 @@ export function useCanvasEditor(id: number, autoSave = true) {
   return {
     canvas,
     isLoading,
+    isFetching,
     notFound,
     saveStatus,
     initialScene,

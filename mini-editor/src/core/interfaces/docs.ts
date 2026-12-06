@@ -30,8 +30,6 @@ export interface DocDto {
   content: string | null;
   plainText: string | null;
   metadata: string | null;
-  seriesId?: number | null;
-  seriesName?: string | null;
   lastSync: string | null;
   status: DocStatus;
   createdBy: { id: number; username: string; email: string } | null;
@@ -54,7 +52,6 @@ export interface DocRequest {
   content: string | null;
   plainText?: string | null;
   metadata: string | null;
-  seriesId?: number | null;
   lastSync: string | null;
   status: DocStatus;
   yjsState?: string | null;
@@ -76,12 +73,15 @@ export interface DocMetadata {
   template: boolean;
   createdAt: string | null;
   bookmarks: string[];
+  folderId?: string | null;
+  deletedAt?: string | null;
 }
 
 export function parseDocMetadata(raw: string | null): DocMetadata {
   const defaults: DocMetadata = {
     starred: false, tags: [], tagColors: {}, properties: [],
     journal: false, template: false, createdAt: null, bookmarks: [],
+    folderId: null, deletedAt: null,
   };
   if (!raw) return defaults;
   try {

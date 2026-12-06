@@ -8,8 +8,8 @@ import { PanelPopupAppBar } from "./PanelPopupAppBar";
 import "./PanelPopupPage.scss";
 
 const DashboardPage    = lazy(() => import("@/presentation/features/dashboard/pages/DashboardPage"));
-const DocsPage         = lazy(() => import("@/presentation/features/docs/pages/DocsPage"));
-const CanvasListPage   = lazy(() => import("@/presentation/features/canvas/pages/CanvasListPage"));
+const FileListPage     = lazy(() => import("@/presentation/features/files/pages/FileListPage/FileListPage"));
+const TrashPage        = lazy(() => import("@/presentation/features/files/pages/TrashPage/TrashPage"));
 const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasEditorPage"));
 const SettingsPage     = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
 const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
@@ -68,10 +68,12 @@ export default function PanelPopupPage() {
     switch (type) {
       case PANEL_TYPES.DASHBOARD:
         return <PanelSuspense><DashboardPage panelMode /></PanelSuspense>;
+      case PANEL_TYPES.FILES_LIST:
       case PANEL_TYPES.DOCS_LIST:
-        return <PanelSuspense><DocsPage panelMode /></PanelSuspense>;
       case PANEL_TYPES.CANVAS_LIST:
-        return <PanelSuspense><CanvasListPage panelMode /></PanelSuspense>;
+        return <PanelSuspense><FileListPage panelMode /></PanelSuspense>;
+      case PANEL_TYPES.TRASH:
+        return <PanelSuspense><TrashPage panelMode /></PanelSuspense>;
       case PANEL_TYPES.CANVAS_EDITOR:
         return <PanelSuspense><CanvasEditorPage panelMode canvasIdProp={state.id as number | undefined} /></PanelSuspense>;
       case PANEL_TYPES.SETTINGS:

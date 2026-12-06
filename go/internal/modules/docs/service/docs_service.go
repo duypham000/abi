@@ -28,7 +28,10 @@ type DocsService interface {
 	UpdateDoc(ctx context.Context, id, userID string, req dto.UpdateDocRequest) (*dto.DocDto, error)
 	DeleteDoc(ctx context.Context, id, userID string) error
 	ListDocs(ctx context.Context, ownerID string, parentID *string, page, pageSize int, search string) (*response.PageResponse, error)
+	ListDocsWithOptions(ctx context.Context, ownerID string, parentID *string, page, pageSize int, search string, includeContent bool) (*response.PageResponse, error)
 	GetDocTree(ctx context.Context, ownerID string) ([]dto.DocTreeNode, error)
+	BatchMoveDocs(ctx context.Context, ownerID string, ids []string, parentID *string) (int64, error)
+	BatchDeleteDocs(ctx context.Context, ownerID string, ids []string) (int64, error)
 
 	// Revision history
 	GetRevisions(ctx context.Context, docID string) ([]dto.DocRevisionDto, error)
@@ -132,11 +135,14 @@ func (s *docsServiceImpl) UpdateDoc(ctx context.Context, id, userID string, req 
 		return nil, ErrDocNotFound
 	}
 
+	fields := map[string]interface{}{}
 	if req.Title != nil {
 		doc.Title = *req.Title
+		fields["title"] = doc.Title
 		// Keep existing slug stable (e.g. "doc-180015" or Git-linked slug) so Git/SQLite links never drift on rename.
 		if doc.Slug == "" {
 			doc.Slug = generateSlug(doc.Title) + "-" + doc.ID[:8]
+			fields["slug"] = doc.Slug
 		}
 	}
 	if req.Slug != nil {
@@ -144,27 +150,34 @@ func (s *docsServiceImpl) UpdateDoc(ctx context.Context, id, userID string, req 
 		if newSlug != "" && newSlug != doc.Slug {
 			if conflict, err := s.docRepo.FindBySlug(ctx, newSlug); err == nil && conflict == nil {
 				doc.Slug = newSlug
+				fields["slug"] = doc.Slug
 			}
 		}
 	}
 	if req.Content != nil {
 		doc.Content = *req.Content
+		fields["content"] = doc.Content
 	}
 	if req.Status != nil {
 		doc.Status = *req.Status
+		fields["status"] = doc.Status
 	}
 	if req.ParentID != nil {
 		doc.ParentID = req.ParentID
+		fields["parent_id"] = doc.ParentID
 	}
 	if req.IsPinned != nil {
 		doc.IsPinned = *req.IsPinned
+		fields["is_pinned"] = doc.IsPinned
 	}
 	if req.IsStarred != nil {
 		doc.IsStarred = *req.IsStarred
+		fields["is_starred"] = doc.IsStarred
 	}
 
 	doc.UpdatedAt = time.Now()
-	if err := s.docRepo.UpdateDoc(ctx, doc); err != nil {
+	fields["updated_at"] = doc.UpdatedAt
+	if err := s.docRepo.UpdateDocFields(ctx, doc.ID, fields); err != nil {
 		return nil, err
 	}
 
@@ -187,12 +200,16 @@ func (s *docsServiceImpl) DeleteDoc(ctx context.Context, id, userID string) erro
 }
 
 func (s *docsServiceImpl) ListDocs(ctx context.Context, ownerID string, parentID *string, page, pageSize int, search string) (*response.PageResponse, error) {
-	docs, total, err := s.docRepo.ListDocs(ctx, ownerID, parentID, page, pageSize, search)
+	return s.ListDocsWithOptions(ctx, ownerID, parentID, page, pageSize, search, true)
+}
+
+func (s *docsServiceImpl) ListDocsWithOptions(ctx context.Context, ownerID string, parentID *string, page, pageSize int, search string, includeContent bool) (*response.PageResponse, error) {
+	docs, total, err := s.docRepo.ListDocsWithOptions(ctx, ownerID, parentID, page, pageSize, search, includeContent)
 	if err != nil {
 		return nil, err
 	}
 
-	var items []dto.DocDto
+	items := make([]dto.DocDto, 0, len(docs))
 	for _, doc := range docs {
 		items = append(items, dto.ToDocDto(&doc))
 	}
@@ -215,34 +232,58 @@ func (s *docsServiceImpl) ListDocs(ctx context.Context, ownerID string, parentID
 }
 
 func (s *docsServiceImpl) GetDocTree(ctx context.Context, ownerID string) ([]dto.DocTreeNode, error) {
-	emptyParent := ""
-	rootDocs, _, err := s.docRepo.ListDocs(ctx, ownerID, &emptyParent, 1, 1000, "")
+	allDocs, err := s.docRepo.ListDocSummaries(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
 
-	var tree []dto.DocTreeNode
-	for _, rootDoc := range rootDocs {
-		node := s.buildTreeNode(ctx, rootDoc)
-		tree = append(tree, node)
+	byID := make(map[string]domain.Doc, len(allDocs))
+	childrenMap := make(map[string][]domain.Doc)
+	var roots []domain.Doc
+
+	for _, d := range allDocs {
+		byID[d.ID] = d
+	}
+	for _, d := range allDocs {
+		if d.ParentID == nil || *d.ParentID == "" {
+			roots = append(roots, d)
+			continue
+		}
+		if _, parentExists := byID[*d.ParentID]; !parentExists || *d.ParentID == d.ID {
+			roots = append(roots, d)
+			continue
+		}
+		childrenMap[*d.ParentID] = append(childrenMap[*d.ParentID], d)
 	}
 
+	visited := make(map[string]bool, len(allDocs))
+	var build func(d domain.Doc) dto.DocTreeNode
+	build = func(d domain.Doc) dto.DocTreeNode {
+		visited[d.ID] = true
+		node := dto.DocTreeNode{DocDto: dto.ToDocDto(&d)}
+		for _, child := range childrenMap[d.ID] {
+			if !visited[child.ID] {
+				node.Children = append(node.Children, build(child))
+			}
+		}
+		return node
+	}
+
+	tree := make([]dto.DocTreeNode, 0, len(roots))
+	for _, r := range roots {
+		if !visited[r.ID] {
+			tree = append(tree, build(r))
+		}
+	}
 	return tree, nil
 }
 
-func (s *docsServiceImpl) buildTreeNode(ctx context.Context, doc domain.Doc) dto.DocTreeNode {
-	node := dto.DocTreeNode{
-		DocDto: dto.ToDocDto(&doc),
-	}
+func (s *docsServiceImpl) BatchMoveDocs(ctx context.Context, ownerID string, ids []string, parentID *string) (int64, error) {
+	return s.docRepo.BatchUpdateParent(ctx, ownerID, ids, parentID)
+}
 
-	children, err := s.docRepo.FindChildren(ctx, doc.ID)
-	if err == nil {
-		for _, child := range children {
-			node.Children = append(node.Children, s.buildTreeNode(ctx, child))
-		}
-	}
-
-	return node
+func (s *docsServiceImpl) BatchDeleteDocs(ctx context.Context, ownerID string, ids []string) (int64, error) {
+	return s.docRepo.BatchDelete(ctx, ownerID, ids)
 }
 
 func (s *docsServiceImpl) GetRevisions(ctx context.Context, docID string) ([]dto.DocRevisionDto, error) {
@@ -312,13 +353,14 @@ func (s *docsServiceImpl) SyncFromGit(ctx context.Context, ownerID string, req d
 	// Fallback: match an orphaned auto-slugged doc with the same owner + title + content
 	// created before slug unification so Pull never inserts a duplicate.
 	if existing == nil && ownerID != "" && req.Title != "" {
-		if allDocs, err := s.docRepo.ListAllDocs(ctx, ownerID, nil); err == nil {
-			for i := range allDocs {
-				cand := &allDocs[i]
-				if len(cand.ID) >= 8 && cand.Title == req.Title && cand.Content == req.Content &&
-					strings.HasSuffix(cand.Slug, "-"+cand.ID[:8]) {
-					existing = cand
-					break
+		if summaries, err := s.docRepo.ListDocSummaries(ctx, ownerID); err == nil {
+			for i := range summaries {
+				cand := &summaries[i]
+				if len(cand.ID) >= 8 && cand.Title == req.Title && strings.HasSuffix(cand.Slug, "-"+cand.ID[:8]) {
+					if full, fErr := s.docRepo.FindByID(ctx, cand.ID); fErr == nil && full != nil && full.Content == req.Content {
+						existing = full
+						break
+					}
 				}
 			}
 		}

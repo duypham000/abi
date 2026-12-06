@@ -8,10 +8,7 @@ import {
   ColumnWidthOutlined,
   FontSizeOutlined,
   PlusOutlined,
-  FolderOutlined,
 } from "@ant-design/icons";
-import { Select } from "antd";
-import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
 import type { DocDto, DocMetadata } from "@/core/interfaces/docs";
 import { parseDocMetadata } from "@/core/interfaces/docs";
 import type { EditorSettings } from "@/presentation/features/docs/pages/DocEditorPage/DocEditorPage";
@@ -25,7 +22,6 @@ import "./DocProperties.scss";
 interface DocPropertiesProps {
   doc: DocDto;
   onMetadataChange: (meta: DocMetadata) => void;
-  onSeriesIdChange?: (seriesId: number | null) => void;
   settings: EditorSettings;
   onSettingsChange: (s: EditorSettings) => void;
 }
@@ -33,7 +29,7 @@ interface DocPropertiesProps {
 const RESERVED_NAMES = new Set([
   "Tags", "Doc mode", "Journal", "Template",
   "Created", "Updated", "Created by",
-  "Edgeless theme", "Page width", "Series",
+  "Edgeless theme", "Page width",
 ]);
 
 function formatDate(iso: string | null | undefined): string {
@@ -43,13 +39,11 @@ function formatDate(iso: string | null | undefined): string {
   });
 }
 
-export function DocProperties({ doc, onMetadataChange, onSeriesIdChange, settings, onSettingsChange }: DocPropertiesProps) {
+export function DocProperties({ doc, onMetadataChange, settings, onSettingsChange }: DocPropertiesProps) {
   // Local state updates immediately (optimistic); syncs from server only when doc switches
   const [meta, setMeta] = useState(() => parseDocMetadata(doc.metadata));
   const [addingProp, setAddingProp] = useState(false);
   const [newPropKey, setNewPropKey] = useState("");
-
-  const { data: seriesList, isLoading: seriesLoading } = useListSeriesQuery({ page: 0, size: 100 });
 
   useEffect(() => {
     setMeta(parseDocMetadata(doc.metadata));
@@ -90,21 +84,6 @@ export function DocProperties({ doc, onMetadataChange, onSeriesIdChange, setting
 
       <PropRow icon={<TagOutlined />} label="Tags">
         <PropTagsInput tags={meta.tags} tagColors={meta.tagColors} onChange={handleTagsChange} />
-      </PropRow>
-
-      <PropRow icon={<FolderOutlined />} label="Series">
-        <Select
-          placeholder="Select Series"
-          allowClear
-          loading={seriesLoading}
-          value={doc.seriesId ?? undefined}
-          onChange={(val) => onSeriesIdChange?.(val ?? null)}
-          style={{ width: "100%" }}
-          options={(seriesList?.items ?? []).map((s) => ({
-            value: s.id,
-            label: s.name,
-          }))}
-        />
       </PropRow>
 
       <PropRow icon={<CalendarOutlined />} label="Journal">

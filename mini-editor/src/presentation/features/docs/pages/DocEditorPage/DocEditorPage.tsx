@@ -30,7 +30,8 @@ import { DocRevisionPanel } from "./components/DocRevisionPanel/DocRevisionPanel
 import { FindReplaceBar } from "./components/FindReplaceBar/FindReplaceBar";
 import { useFindAndReplace } from "./hooks/useFindAndReplace";
 import { DocGitHistoryDrawer } from "@/presentation/features/git/components/DocGitHistoryDrawer";
-import { GitConflictModal } from "@/presentation/features/git/components/GitConflictModal";
+import { GitConflictModal, type GitConflictResolvedResult } from "@/presentation/features/git/components/GitConflictModal";
+import type { GitConflictItem } from "@/core/interfaces/github";
 import {
   useGetGithubUserQuery,
   useSaveGitFileMutation,
@@ -195,7 +196,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     handleBlocksChange: baseHandleBlocksChange,
     handleTitleChange: baseHandleTitleChange,
     handleMetadataChange,
-    handleSeriesIdChange,
     triggerSave,
     runWithSaveStatus,
     getLatestSnapshot,
@@ -232,6 +232,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const [hasGitChanges, setHasGitChanges] = useState(false);
   const [hasConflict, setHasConflict] = useState(false);
   const [remoteUpdated, setRemoteUpdated] = useState(false);
+  const [conflictSnapshot, setConflictSnapshot] = useState<GitConflictItem | null>(null);
 
   const checkStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -367,8 +368,12 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   }, [dismissSyncConflict, panelMode, openPanel, docId, doc?.title, navigate]);
 
   const checkCurrentFileStatus = useCallback(
-    async (currentContent?: unknown, currentTitle?: string) => {
-      if (!docId || !hasGit) return;
+    async (
+      currentContent?: unknown,
+      currentTitle?: string,
+      options?: { fetchRemote?: boolean }
+    ) => {
+      if (!docId || !hasGit) return null;
       try {
         const snap = getLatestSnapshot();
         let contentData = currentContent;
@@ -388,21 +393,57 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           metadata: snap?.metadata ?? doc?.metadata,
           content: contentData,
         };
+        const payloadStr = JSON.stringify(payload);
         const res = await checkFileStatus({
           file_path: gitFilePath,
-          content: JSON.stringify(payload),
+          content: payloadStr,
+          fetch_remote: Boolean(options?.fetchRemote),
         }).unwrap();
 
         setGitFileStatus(res.status);
         setHasGitChanges(Boolean(res.has_changes));
         setHasConflict(Boolean(res.has_conflict));
         setRemoteUpdated(Boolean(res.remote_updated));
+
+        if (res.has_conflict || res.status === "conflict") {
+          setConflictSnapshot({
+            path: gitFilePath,
+            isConflicted: true,
+            baseContent: res.base_content,
+            oursContent: res.ours_content || payloadStr,
+            theirsContent: res.theirs_content,
+          });
+        } else {
+          setConflictSnapshot(null);
+        }
+        return res;
       } catch (err) {
         console.warn("[DocEditor] checkFileStatus error:", err);
+        return null;
       }
     },
     [docId, hasGit, doc?.id, doc?.title, doc?.content, doc?.status, doc?.metadata, gitFilePath, checkFileStatus, getLatestSnapshot]
   );
+
+  const handleManualCheckGitStatus = useCallback(async () => {
+    const res = await checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
+    if (!res) {
+      message.error("Không thể kiểm tra trạng thái Git");
+      return;
+    }
+    if (res.has_conflict || res.status === "conflict") {
+      message.warning("Phát hiện xung đột giữa bản trên máy và Git remote!");
+      setShowConflictModal(true);
+    } else if (res.remote_updated || res.status === "behind") {
+      message.info("Có bản cập nhật mới trên Git remote — Nhấn nút Pull để tải về.");
+    } else if (res.has_changes || res.status === "modified") {
+      message.info("Tài liệu có thay đổi local chưa commit lên Git.");
+    } else if (res.status === "untracked") {
+      message.info("Tài liệu chưa được đẩy lên GitHub.");
+    } else {
+      message.success("Tài liệu đã đồng bộ hoàn toàn với Git!");
+    }
+  }, [checkCurrentFileStatus]);
 
   const handleBlocksChange = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -411,8 +452,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       if (!hasGit) return;
       if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
       checkStatusTimerRef.current = setTimeout(() => {
-        checkCurrentFileStatus(blocks);
-      }, 500);
+        void checkCurrentFileStatus(blocks, undefined, { fetchRemote: false });
+      }, 800);
     },
     [baseHandleBlocksChange, checkCurrentFileStatus, hasGit]
   );
@@ -426,8 +467,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       if (!hasGit) return;
       if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
       checkStatusTimerRef.current = setTimeout(() => {
-        checkCurrentFileStatus(undefined, newTitle);
-      }, 500);
+        void checkCurrentFileStatus(undefined, newTitle, { fetchRemote: false });
+      }, 800);
     },
     [baseHandleTitleChange, panelMode, docId, updatePanelTitle, checkCurrentFileStatus, hasGit]
   );
@@ -440,8 +481,17 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
 
   useEffect(() => {
     if (doc?.id && hasGit) {
-      checkCurrentFileStatus();
+      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
     }
+  }, [doc?.id, hasGit, checkCurrentFileStatus]);
+
+  useEffect(() => {
+    if (!doc?.id || !hasGit) return;
+    const onFocus = () => {
+      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [doc?.id, hasGit, checkCurrentFileStatus]);
 
   const applyGitContentToEditor = useCallback(
@@ -1167,6 +1217,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           remoteUpdated={remoteUpdated}
           onPull={handlePullGit}
           onResolveConflict={() => setShowConflictModal(true)}
+          onCheckGitStatus={hasGit ? handleManualCheckGitStatus : undefined}
+          isCheckingGit={isCheckingGit}
           onDuplicate={handleDuplicate}
           onImport={() => setImportModalOpen(true)}
           onExport={() => setExportModalOpen(true)}
@@ -1244,7 +1296,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
                 doc={doc}
                 editor={editor}
                 onMetadataChange={handleMetadataChange}
-                onSeriesIdChange={handleSeriesIdChange}
                 activeTab={rightPanelTab}
                 settings={editorSettings}
                 onSettingsChange={handleSettingsChange}
@@ -1285,9 +1336,29 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       />
       {showConflictModal && (
         <GitConflictModal
+          initialConflict={conflictSnapshot}
+          onResolved={async (result: GitConflictResolvedResult) => {
+            if (result.filePath !== gitFilePath) return;
+            if (result.resolvedContent) {
+              await applyGitContentToEditor(result.resolvedContent, "áp dụng bản gộp xung đột");
+            } else if (result.strategy === "theirs") {
+              try {
+                const fileRes = await dispatch(
+                  githubApi.endpoints.getGitFile.initiate(gitFilePath, { forceRefetch: true })
+                ).unwrap();
+                if (fileRes?.content) {
+                  await applyGitContentToEditor(fileRes.content, "lấy bản Remote từ Git");
+                }
+              } catch (e) {
+                console.warn("[DocEditor] Failed to load theirs after conflict resolution:", e);
+              }
+            }
+            setConflictSnapshot(null);
+            await checkCurrentFileStatus(undefined, undefined, { fetchRemote: false });
+          }}
           onClose={() => {
             setShowConflictModal(false);
-            checkCurrentFileStatus();
+            void checkCurrentFileStatus(undefined, undefined, { fetchRemote: false });
           }}
         />
       )}

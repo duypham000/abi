@@ -4,24 +4,33 @@
   border: 1px solid var(--border-color, #e4e4e7);
   border-radius: 10px;
   background: var(--card-bg, #ffffff);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .doc-explorer-header {
+  position: sticky;
+  top: var(--doc-list-sticky-top, 0px);
+  z-index: 15;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 96px 155px 96px;
+  grid-template-columns: minmax(0, 1fr) 96px 155px 96px;
   align-items: center;
   gap: 12px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border-color, #e4e4e7);
-  background: rgba(113, 113, 122, 0.05);
+  border-radius: 10px 10px 0 0;
+  background: rgba(244, 244, 245, 0.96);
+  backdrop-filter: blur(8px);
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted, #71717a);
   user-select: none;
 
+  .theme-dark & {
+    background: rgba(39, 39, 42, 0.96);
+  }
+
   &.has-checkbox {
-    grid-template-columns: 20px minmax(0, 1fr) 150px 96px 155px 96px;
+    grid-template-columns: 20px minmax(0, 1fr) 96px 155px 96px;
   }
 }
 

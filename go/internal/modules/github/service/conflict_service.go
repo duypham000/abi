@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,23 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
+
+func normalizeComparableContent(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return ""
+	}
+	var raw interface{}
+	if err := json.Unmarshal([]byte(trimmed), &raw); err == nil {
+		if m, ok := raw.(map[string]interface{}); ok {
+			delete(m, "saved_at")
+		}
+		if b, err := json.Marshal(raw); err == nil {
+			return string(b)
+		}
+	}
+	return trimmed
+}
 
 type ConflictService struct{}
 
@@ -93,8 +111,15 @@ func (cs *ConflictService) Extract3WayContent(
 		}
 	}
 
-	// Check if there is actual conflict
-	detail.HasConflict = detail.OursContent != detail.TheirsContent && detail.TheirsContent != ""
+	// True 3-way conflict check: both ours and theirs diverged from base (and differ from each other)
+	oursNorm := normalizeComparableContent(detail.OursContent)
+	theirsNorm := normalizeComparableContent(detail.TheirsContent)
+	baseNorm := normalizeComparableContent(detail.BaseContent)
+	if baseNorm != "" {
+		detail.HasConflict = oursNorm != baseNorm && theirsNorm != baseNorm && oursNorm != theirsNorm
+	} else {
+		detail.HasConflict = oursNorm != "" && theirsNorm != "" && oursNorm != theirsNorm
+	}
 	return detail, nil
 }
 
@@ -117,14 +142,26 @@ func (cs *ConflictService) ResolveConflict(
 
 	switch strategy {
 	case domain.ResolutionOurs:
-		// File on disk is already ours, ensure trailing newline
-		data, err := os.ReadFile(targetPath)
-		if err != nil {
-			return err
-		}
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			data = append(data, '\n')
-			_ = os.WriteFile(targetPath, data, 0644)
+		if resolvedContent != "" {
+			if !strings.HasSuffix(resolvedContent, "\n") {
+				resolvedContent += "\n"
+			}
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(targetPath, []byte(resolvedContent), 0644); err != nil {
+				return err
+			}
+		} else {
+			// File on disk is already ours, ensure trailing newline
+			data, err := os.ReadFile(targetPath)
+			if err != nil {
+				return err
+			}
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				data = append(data, '\n')
+				_ = os.WriteFile(targetPath, data, 0644)
+			}
 		}
 
 	case domain.ResolutionTheirs:

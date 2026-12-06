@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDispatch } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import { AuthUser } from "@/core/interfaces/auth";
 import type { AppDispatch } from "@/presentation/store";
+import { selectIsOnline } from "@/presentation/store/appSlice";
 import { canvasApi } from "@/infrastructure/api/canvasApi";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import {
@@ -16,7 +17,6 @@ import {
   isNewerElement,
   normalizeCollaboratorColor,
   reconcileRemoteElements,
-  sortElementsByIndex,
   type CollaboratorColor,
 } from "./canvasYjsSync";
 
@@ -78,6 +78,7 @@ export function useCanvasYjsCollaboration(
   initialScene: InitialCanvasSceneInput | null
 ): UseCanvasYjsCollaborationResult {
   const dispatch = useDispatch<AppDispatch>();
+  const isOnline = useSelector(selectIsOnline);
   const [isConnected, setIsConnected] = useState(false);
   const [isSynced, setIsSynced] = useState(false);
   const [providerState, setProviderState] = useState<{
@@ -88,12 +89,15 @@ export function useCanvasYjsCollaboration(
   const isInvalidCanvasId = !canvasId || canvasId <= 0;
   const attemptKey = `${canvasId}|${user?.userId ?? ""}`;
   const [resolvedKey, setResolvedKey] = useState<string | null>(null);
-  const isResolved = isInvalidCanvasId || resolvedKey === attemptKey;
+  const skip = isInvalidCanvasId || (!isOnline && !providerState);
+  const isResolved = skip || resolvedKey === attemptKey;
 
   const providerStateRef = useRef<{
     ydoc: Y.Doc;
     provider: WebsocketProvider;
   } | null>(null);
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
   const excalidrawAPIRef = useRef<ExcalidrawImperativeAPI | null>(excalidrawAPI);
   excalidrawAPIRef.current = excalidrawAPI;
   const initialSceneRef = useRef<InitialCanvasSceneInput | null>(initialScene);
@@ -112,14 +116,18 @@ export function useCanvasYjsCollaboration(
 
   const seedInitialSceneIfNeeded = useCallback((ydoc: Y.Doc) => {
     if (seededDocRef.current === ydoc) return;
+    const activeApi = excalidrawAPIRef.current;
     const scene = initialSceneRef.current;
-    if (!scene) return;
+    if (!activeApi && !scene) return;
     seededDocRef.current = ydoc;
 
     const elementsMap = ydoc.getMap<any>("elements");
     const filesMap = ydoc.getMap<any>("files");
-    const initElements = scene.elements ?? [];
-    const initFiles = scene.files ?? {};
+    // Prefer live Excalidraw scene if mounted (captures edits made while Yjs connected in background)
+    const initElements = activeApi
+      ? (activeApi.getSceneElementsIncludingDeleted?.() ?? activeApi.getSceneElements())
+      : (scene?.elements ?? []);
+    const initFiles = activeApi ? (activeApi.getFiles?.() ?? {}) : (scene?.files ?? {});
     const fileEntries = Object.entries(initFiles);
 
     if (elementsMap.size === 0 && (initElements.length > 0 || fileEntries.length > 0)) {
@@ -143,12 +151,18 @@ export function useCanvasYjsCollaboration(
     if (isInvalidCanvasId) {
       return;
     }
+    if (!isOnlineRef.current && !providerStateRef.current) {
+      setResolvedKey(attemptKey);
+      return;
+    }
 
     let cancelled = false;
     let ydoc: Y.Doc | null = null;
     let provider: WebsocketProvider | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let syncFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOutToSolo = false;
+    let activated = false;
     let refreshing = false;
 
     const fetchToken = () =>
@@ -223,6 +237,7 @@ export function useCanvasYjsCollaboration(
 
       const handleSynced = () => {
         if (cancelled || !ydoc) return;
+        activated = true;
         seedInitialSceneIfNeeded(ydoc);
         setIsSynced(true);
         markResolved();
@@ -232,12 +247,24 @@ export function useCanvasYjsCollaboration(
         if (synced) handleSynced();
       });
 
+      provider.on("connection-error", () => {
+        if (!activated) {
+          timedOutToSolo = true;
+          markResolved();
+        }
+      });
+
       if (provider.synced) {
         handleSynced();
       }
 
       // Safety timeout: don't freeze canvas if server is cold or sync is slow
-      syncFallbackTimer = setTimeout(markResolved, 4000);
+      syncFallbackTimer = setTimeout(() => {
+        if (!provider?.synced && !timedOutToSolo) {
+          timedOutToSolo = true;
+        }
+        markResolved();
+      }, 1500);
 
       provider.on("connection-close", () => {
         refresh();
@@ -407,10 +434,30 @@ export function useCanvasYjsCollaboration(
 
     // One-time initial hydration for this (excalidrawAPI, ydoc) pair
     if (elementsMap.size > 0) {
-      const allElems = sortElementsByIndex(
-        Array.from(elementsMap.values()).map((val) => cloneCanvasValue(val))
-      );
-      applyRemoteElements(allElems);
+      const localElements = getLocalSceneElements();
+      const activeLocalIds = getActiveLocalElementIds(excalidrawAPI.getAppState());
+      const { nextElements, changed, deferredKeys, localWinnersToPush } =
+        reconcileRemoteElements(
+          localElements,
+          elementsMap,
+          elementsMap.keys(),
+          activeLocalIds
+        );
+      for (const key of deferredKeys) {
+        deferredRemoteKeysRef.current.add(key);
+      }
+      if (changed) {
+        applyRemoteElements(nextElements);
+      }
+      if (localWinnersToPush.length > 0) {
+        ydoc.transact(() => {
+          for (const el of localWinnersToPush) {
+            if (el?.id && isNewerElement(el, elementsMap.get(el.id))) {
+              elementsMap.set(el.id, cloneCanvasValue(el));
+            }
+          }
+        }, "local-draw");
+      }
     }
     if (filesMap.size > 0) {
       const filesList = Array.from(filesMap.values()).map((val) => cloneCanvasValue(val));

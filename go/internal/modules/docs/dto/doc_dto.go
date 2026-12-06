@@ -89,3 +89,16 @@ func ToDocRevisionDto(rev *domain.DocRevision) DocRevisionDto {
 		CreatedAt:      rev.CreatedAt,
 	}
 }
+
+type BatchMoveDocsRequest struct {
+	IDs      []string `json:"ids" binding:"required,min=1"`
+	ParentID *string  `json:"parent_id"`
+}
+
+type BatchDeleteDocsRequest struct {
+	IDs []string `json:"ids" binding:"required,min=1"`
+}
+
+type BatchActionResponse struct {
+	Affected int64 `json:"affected"`
+}

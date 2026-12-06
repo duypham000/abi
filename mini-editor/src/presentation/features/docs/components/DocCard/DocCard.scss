@@ -1,6 +1,6 @@
 .doc-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 96px 155px 96px;
+  grid-template-columns: minmax(0, 1fr) 96px 155px 96px;
   align-items: center;
   gap: 12px;
   background: var(--card-bg, #ffffff);
@@ -10,7 +10,7 @@
   transition: background 0.12s ease;
 
   &.has-checkbox {
-    grid-template-columns: 20px minmax(0, 1fr) 150px 96px 155px 96px;
+    grid-template-columns: 20px minmax(0, 1fr) 96px 155px 96px;
   }
 
   &:last-child {
@@ -75,7 +75,6 @@
   min-width: 0;
 }
 
-.doc-card-series,
 .doc-card-status,
 .doc-card-meta {
   display: flex;
@@ -102,11 +101,6 @@
   background: rgba(108, 108, 255, 0.12);
   color: #6c6cff;
   letter-spacing: 0.01em;
-
-  &--series {
-    background: rgba(16, 185, 129, 0.12);
-    color: #10b981;
-  }
 
   &--published {
     background: rgba(59, 130, 246, 0.12);

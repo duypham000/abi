@@ -7,6 +7,7 @@ import type {
   GitFileDiff,
   GitCommitItem,
   GitConflictItem,
+  GitConflictsNormalizedResponse,
   GitFileItem,
   ConnectGithubRequest,
   SelectRepoRequest,
@@ -336,19 +337,57 @@ export const githubApi = baseApi.injectEndpoints({
         }`,
     }),
 
-    getConflicts: builder.query<{ conflicts: GitConflictItem[] }, void>({
-      queryFn: (_arg, api, _extraOptions, fetchWithBaseQuery) =>
-        swrGithubQuery<{ conflicts: GitConflictItem[] }>(
+    getConflicts: builder.query<GitConflictsNormalizedResponse, void>({
+      queryFn: async (_arg, api, _extraOptions, fetchWithBaseQuery) => {
+        const rawRes = await swrGithubQuery<Record<string, unknown>>(
           {
             cacheKey: RESOURCE_CACHE_KEYS.GITHUB_CONFLICTS,
             ttlMs: RESOURCE_CACHE_TTLS.GITHUB_CONFLICTS,
             endpointName: "getConflicts",
             fetchArgs: "/github/repo/conflicts",
-            guestFallback: { conflicts: [] },
+            guestFallback: { has_conflict: false, conflicted_files: [], ahead_count: 0, behind_count: 0 },
           },
           api,
           fetchWithBaseQuery
-        ),
+        );
+
+        if ("error" in rawRes) {
+          return rawRes;
+        }
+
+        const raw = rawRes.data ?? {};
+        const rawList = Array.isArray(raw.conflicted_files)
+          ? raw.conflicted_files
+          : Array.isArray(raw.conflicts)
+            ? raw.conflicts
+            : [];
+
+        const conflicts: GitConflictItem[] = rawList.map((item: unknown) => {
+          const rec = (item ?? {}) as Record<string, unknown>;
+          return {
+            path: String(rec.file_path ?? rec.path ?? ""),
+            isConflicted: Boolean(rec.has_conflict ?? rec.is_conflicted ?? rec.isConflicted ?? true),
+            baseContent: typeof (rec.base_content ?? rec.baseContent) === "string"
+              ? String(rec.base_content ?? rec.baseContent)
+              : undefined,
+            oursContent: typeof (rec.ours_content ?? rec.oursContent) === "string"
+              ? String(rec.ours_content ?? rec.oursContent)
+              : undefined,
+            theirsContent: typeof (rec.theirs_content ?? rec.theirsContent) === "string"
+              ? String(rec.theirs_content ?? rec.theirsContent)
+              : undefined,
+          };
+        }).filter((c) => c.path.length > 0);
+
+        return {
+          data: {
+            hasConflict: Boolean(raw.has_conflict ?? raw.hasConflict ?? conflicts.length > 0),
+            conflicts,
+            aheadCount: Number(raw.ahead_count ?? raw.aheadCount ?? 0),
+            behindCount: Number(raw.behind_count ?? raw.behindCount ?? 0),
+          },
+        };
+      },
       providesTags: ["GitStatus"],
     }),
 
@@ -356,7 +395,11 @@ export const githubApi = baseApi.injectEndpoints({
       query: (body) => ({
         url: "/github/repo/resolve-conflict",
         method: "POST",
-        body,
+        body: {
+          file_path: body.file_path ?? body.filePath ?? "",
+          strategy: body.strategy,
+          resolved_content: body.resolved_content ?? body.manualContent,
+        },
       }),
       async onQueryStarted(_arg, { queryFulfilled }) {
         try {

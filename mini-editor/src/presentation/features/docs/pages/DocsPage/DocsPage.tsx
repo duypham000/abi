@@ -1,7 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSelector, useDispatch } from "react-redux";
 import { message, Select } from "antd";
+import {
+  ChevronRight,
+  CloudDownload,
+  FileText,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import Sidebar from "@/presentation/features/dashboard/components/Sidebar";
 import { AppBar } from "@/presentation/components/AppBar";
 import { type RootState, type AppDispatch } from "@/presentation/store";
@@ -12,12 +23,12 @@ import { usePersistedState } from "@/presentation/hooks/usePersistedState";
 import { addRecent } from "../../utils/recentDocs";
 import { useDocs } from "../../hooks/useDocs";
 import { useSearchDocsQuery, useCreateDocMutation, useRestoreDocsFromServerMutation, type DeleteScope } from "@/infrastructure/api/docsApi";
-import { useListSeriesQuery } from "@/infrastructure/api/seriesApi";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import { ImportModal, type ImportFormat, type ImportTextFormat } from "../DocEditorPage/components/ImportModal/ImportModal";
 import DocList, { type DocSortConfig, type DocSortField } from "../../components/DocList";
-import { SeriesManagerModal } from "../../components";
 import "./DocsPage.scss";
+
+type DocStatusFilter = "all" | "published" | "draft";
 
 interface DocsPageProps {
   panelMode?: boolean;
@@ -29,8 +40,7 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   const { openPanel } = useGoldenLayout();
   const { theme } = useSelector((state: RootState) => state.app);
   
-  const [selectedSeriesId, setSelectedSeriesId] = useState<number | undefined>(undefined);
-  const [seriesManagerOpen, setSeriesManagerOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<DocStatusFilter>("all");
   const [sortConfig, setSortConfig] = usePersistedState<DocSortConfig>("docs-list-sort", {
     field: "updatedAt",
     direction: "DESC",
@@ -39,12 +49,9 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   const { docs, isLoading, isDeleting, deleteDoc } = useDocs(
     0,
     20,
-    selectedSeriesId,
     sortConfig.field,
     sortConfig.direction
   );
-
-  const { data: seriesList, isLoading: seriesLoading } = useListSeriesQuery({ page: 0, size: 100 });
 
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -53,6 +60,25 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [restoringId, setRestoringId] = useState<number | null>(null);
+  const pageContentRef = useRef<HTMLElement | null>(null);
+  const explorerBarRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const bar = explorerBarRef.current;
+    const contentEl = pageContentRef.current;
+    if (!bar || !contentEl) return;
+
+    const updateHeight = () => {
+      const h = bar.getBoundingClientRect().height;
+      contentEl.style.setProperty("--docs-explorer-bar-height", `${Math.round(h)}px`);
+    };
+
+    updateHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(searchQuery), 300);
@@ -64,23 +90,15 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
     { skip: !debouncedQuery }
   );
 
-  const seriesNameById = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const s of seriesList?.items ?? []) {
-      map.set(s.id, s.name);
-    }
-    return map;
-  }, [seriesList]);
-
   const rawDocs = debouncedQuery ? (searchResults ?? []) : docs;
   const displayDocs = useMemo(() => {
-    const enriched = rawDocs.map((d) =>
-      !d.seriesName && d.seriesId && seriesNameById.has(d.seriesId)
-        ? { ...d, seriesName: seriesNameById.get(d.seriesId) ?? null }
-        : d
-    );
+    const filtered = rawDocs.filter((d) => {
+      if (statusFilter === "published" && d.status !== 1) return false;
+      if (statusFilter === "draft" && d.status === 1) return false;
+      return true;
+    });
     const dir = sortConfig.direction === "ASC" ? 1 : -1;
-    return [...enriched].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let cmp = 0;
       switch (sortConfig.field) {
         case "title":
@@ -88,15 +106,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
             sensitivity: "base",
           });
           break;
-        case "series": {
-          const sa = a.seriesName || "";
-          const sb = b.seriesName || "";
-          if (!sa && !sb) cmp = 0;
-          else if (!sa) return 1; // Keep unassigned series at the bottom
-          else if (!sb) return -1;
-          else cmp = sa.localeCompare(sb, undefined, { sensitivity: "base" });
-          break;
-        }
         case "status":
           cmp = (a.status ?? 0) - (b.status ?? 0);
           break;
@@ -111,7 +120,15 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
       if (cmp !== 0) return cmp * dir;
       return b.id - a.id;
     });
-  }, [rawDocs, seriesNameById, sortConfig]);
+  }, [rawDocs, statusFilter, sortConfig]);
+
+  const hasActiveFilters = Boolean(searchQuery.trim() || statusFilter !== "all");
+
+  const handleResetFilters = useCallback(() => {
+    setSearchQuery("");
+    setDebouncedQuery("");
+    setStatusFilter("all");
+  }, []);
 
   const isLoadingDisplay = debouncedQuery ? isSearching : isLoading;
 
@@ -125,7 +142,7 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
       } else {
         setSortConfig({
           field,
-          direction: field === "title" || field === "series" ? "ASC" : "DESC",
+          direction: field === "title" ? "ASC" : "DESC",
         });
       }
     },
@@ -412,70 +429,124 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
 
   const content = (
     <main className="dashboard-main">
-      <section className="dashboard-content docs-page-content">
-            <div className="docs-page-header">
-              <h2 className="docs-page-title">Docs</h2>
-              <div className="docs-page-actions">
-                <button
-                  className="docs-import-btn"
-                  onClick={() => setSeriesManagerOpen(true)}
-                >
-                  Series
-                </button>
-                <button
-                  className="docs-import-btn"
-                  onClick={() => setImportModalOpen(true)}
-                >
-                  ↑ Import
-                </button>
-                <button
-                  className="docs-new-btn"
-                  onClick={handleNewDoc}
-                >
-                  + New Doc
-                </button>
-              </div>
+      <section ref={pageContentRef} className="dashboard-content docs-page-content">
+        <header ref={explorerBarRef} className="docs-explorer-bar">
+          {/* Row 1: File Explorer Breadcrumb / Address Bar + Primary Commands */}
+          <div className="docs-explorer-top">
+            <div className="docs-explorer-breadcrumb" aria-label="Docs location">
+              <span className="docs-explorer-breadcrumb__icon" aria-hidden="true">
+                <FileText size={16} />
+              </span>
+              <span className="docs-explorer-breadcrumb__root">Workspace</span>
+              <ChevronRight size={14} className="docs-explorer-breadcrumb__sep" />
+              <span className="docs-explorer-breadcrumb__crumb is-current">Docs</span>
+              <span className="docs-explorer-count" title="Visible documents">
+                {displayDocs.length}
+                {rawDocs.length !== displayDocs.length ? ` / ${rawDocs.length}` : ""}
+              </span>
             </div>
 
-            <div className="docs-page-search">
+            <div className="docs-explorer-commands">
+              <button
+                type="button"
+                className="docs-cmd-btn docs-cmd-btn--outline"
+                onClick={() => setImportModalOpen(true)}
+                title="Import documents"
+              >
+                <Upload size={15} />
+                <span>Import</span>
+              </button>
+              <button
+                type="button"
+                className="docs-cmd-btn docs-cmd-btn--primary"
+                onClick={handleNewDoc}
+              >
+                <Plus size={15} />
+                <span>New Doc</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Search & Filter Strip */}
+          <div className="docs-explorer-toolbar">
+            <div className="docs-explorer-search">
+              <Search size={15} className="docs-explorer-search__icon" />
               <input
                 type="text"
                 placeholder="Search docs…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="docs-page-search__input"
+                className="docs-explorer-search__input"
+                aria-label="Search docs"
               />
-              <Select
-                placeholder="Filter by Series"
-                allowClear
-                loading={seriesLoading}
-                value={selectedSeriesId}
-                onChange={(val) => setSelectedSeriesId(val)}
-                className="docs-page-search__select"
-                options={(seriesList?.items ?? []).map((s) => ({
-                  value: s.id,
-                  label: s.name,
-                }))}
-              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="docs-explorer-search__clear"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setDebouncedQuery("");
+                  }}
+                  aria-label="Clear search"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <div className="docs-explorer-filters">
+              <div className="docs-explorer-segmented" role="group" aria-label="Filter by status">
+                {(
+                  [
+                    { key: "all", label: "All" },
+                    { key: "published", label: "Published" },
+                    { key: "draft", label: "Draft" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`docs-explorer-segmented__btn${statusFilter === item.key ? " is-active" : ""}`}
+                    onClick={() => setStatusFilter(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
               <Select
                 value={`${sortConfig.field}:${sortConfig.direction}`}
                 onChange={(val) => {
                   const [field, direction] = val.split(":") as [DocSortField, "ASC" | "DESC"];
                   setSortConfig({ field, direction });
                 }}
-                className="docs-page-search__sort"
+                className="docs-explorer-sort"
                 options={[
                   { value: "updatedAt:DESC", label: "Modified (Newest)" },
                   { value: "updatedAt:ASC", label: "Modified (Oldest)" },
                   { value: "title:ASC", label: "Name (A → Z)" },
                   { value: "title:DESC", label: "Name (Z → A)" },
-                  { value: "series:ASC", label: "Series (A → Z)" },
                   { value: "status:DESC", label: "Status (Published first)" },
                 ]}
               />
-            </div>
 
-            <div className="docs-bulk-bar">
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="docs-explorer-reset-btn"
+                  onClick={handleResetFilters}
+                  title="Reset all filters"
+                >
+                  <RotateCcw size={13} />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row 3: Selection & Bulk Command Strip */}
+          <div className="docs-explorer-selection">
+            <div className="docs-explorer-selection__left">
               <label className="docs-bulk-select-all">
                 <input
                   type="checkbox"
@@ -484,46 +555,65 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
                   disabled={displayDocs.length === 0}
                 />
                 <span>
-                  Chọn tất cả ({selectedIds.size}/{displayDocs.length})
+                  {selectedIds.size > 0
+                    ? `Đã chọn ${selectedIds.size}/${displayDocs.length}`
+                    : `Chọn tất cả (${displayDocs.length})`}
                 </span>
               </label>
-              <div className="docs-bulk-actions">
+              {selectedIds.size > 0 && (
                 <button
                   type="button"
-                  className="docs-bulk-btn docs-bulk-btn--restore"
-                  onClick={handleRestoreSelectedOrAll}
-                  disabled={isRestoringBulk}
+                  className="docs-explorer-selection__clear"
+                  onClick={() => setSelectedIds(new Set())}
                 >
+                  Bỏ chọn
+                </button>
+              )}
+            </div>
+
+            <div className="docs-bulk-actions">
+              <button
+                type="button"
+                className="docs-bulk-btn docs-bulk-btn--restore"
+                onClick={handleRestoreSelectedOrAll}
+                disabled={isRestoringBulk}
+              >
+                <CloudDownload size={14} />
+                <span>
                   {isRestoringBulk
                     ? "Đang khôi phục…"
                     : selectedIds.size > 0
-                      ? `Khôi phục đã chọn (${selectedIds.size})`
+                      ? `Khôi phục (${selectedIds.size})`
                       : "Khôi phục từ Server"}
+                </span>
+              </button>
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  className="docs-bulk-btn docs-bulk-btn--danger"
+                  onClick={handleDeleteSelected}
+                  disabled={isDeleting}
+                >
+                  <Trash2 size={14} />
+                  <span>Xoá đã chọn ({selectedIds.size})</span>
                 </button>
-                {selectedIds.size > 0 && (
-                  <button
-                    type="button"
-                    className="docs-bulk-btn docs-bulk-btn--danger"
-                    onClick={handleDeleteSelected}
-                    disabled={isDeleting}
-                  >
-                    Xoá đã chọn ({selectedIds.size})
-                  </button>
-                )}
-                {displayDocs.length > 0 && (
-                  <button
-                    type="button"
-                    className="docs-bulk-btn docs-bulk-btn--danger-outline"
-                    onClick={handleDeleteAll}
-                    disabled={isDeleting}
-                  >
-                    Xoá toàn bộ
-                  </button>
-                )}
-              </div>
+              )}
+              {displayDocs.length > 0 && (
+                <button
+                  type="button"
+                  className="docs-bulk-btn docs-bulk-btn--danger-outline"
+                  onClick={handleDeleteAll}
+                  disabled={isDeleting}
+                >
+                  <Trash2 size={14} />
+                  <span>Xoá toàn bộ</span>
+                </button>
+              )}
             </div>
+          </div>
+        </header>
 
-            <DocList
+        <DocList
               docs={displayDocs}
               onDelete={deleteDoc}
               isDeleting={isDeleting}
@@ -546,10 +636,6 @@ export default function DocsPage({ panelMode }: DocsPageProps) {
         onClose={() => setImportModalOpen(false)}
         onImport={handleImport}
         onImportText={handleImportText}
-      />
-      <SeriesManagerModal
-        open={seriesManagerOpen}
-        onClose={() => setSeriesManagerOpen(false)}
       />
     </>
   );

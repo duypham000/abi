@@ -518,6 +518,92 @@ export const canvasApi = baseApi.injectEndpoints({
       }),
       transformResponse: (res: any) => res.data ?? res,
     }),
+    batchUpdateCanvasesMetadata: builder.mutation<
+      { affected: number },
+      { items: { id: number; body: CanvasRequest }[] }
+    >({
+      queryFn: async ({ items }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (items.length === 0) return { data: { affected: 0 } };
+        const remoteItems: { id: string; metadata: string }[] = [];
+        if (isTauri()) {
+          const updated = await Promise.all(
+            items.map(async ({ id, body }) => {
+              try {
+                return await updateCanvasInSqlite(id, body);
+              } catch {
+                return null;
+              }
+            })
+          );
+          for (let i = 0; i < updated.length; i++) {
+            const c = updated[i];
+            const meta = items[i].body.metadata ?? "";
+            if (c?.backendUuid && meta) {
+              remoteItems.push({ id: c.backendUuid, metadata: meta });
+            }
+          }
+        } else {
+          for (const it of items) {
+            if (it.body.metadata) {
+              remoteItems.push({ id: it.body.backendUuid || String(it.id), metadata: it.body.metadata });
+            }
+          }
+        }
+
+        if (remoteItems.length > 0) {
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token") {
+              await fetchWithBaseQuery({
+                url: "/canvas/batch/metadata",
+                method: "POST",
+                body: { items: remoteItems },
+              });
+            }
+          } catch {
+            // ignore offline error
+          }
+        }
+        return { data: { affected: items.length } };
+      },
+      invalidatesTags: ["Canvas"],
+    }),
+    batchDeleteCanvases: builder.mutation<
+      { affected: number },
+      { ids: number[]; backendUuids?: string[]; scope?: DeleteScope }
+    >({
+      queryFn: async ({ ids, backendUuids = [], scope = "both" }, _api, _extraOptions, fetchWithBaseQuery) => {
+        if (ids.length === 0) return { data: { affected: 0 } };
+        if (isTauri() && (scope === "local" || scope === "both")) {
+          await Promise.all(
+            ids.map(async (id) => {
+              try {
+                await deleteCanvasFromSqlite(id);
+              } catch {
+                // ignore
+              }
+            })
+          );
+        }
+        if (scope === "server" || scope === "both") {
+          const remoteIds = backendUuids.length > 0 ? backendUuids : ids.map(String);
+          try {
+            const token = await getAccessToken();
+            if (token && token !== "local-standalone-token" && remoteIds.length > 0) {
+              await fetchWithBaseQuery({
+                url: "/canvas/batch/delete",
+                method: "POST",
+                body: { ids: remoteIds },
+              });
+            }
+          } catch {
+            // ignore offline error
+          }
+        }
+        return { data: { affected: ids.length } };
+      },
+      invalidatesTags: ["Canvas"],
+    }),
   }),
   overrideExisting: false,
 });
@@ -532,4 +618,6 @@ export const {
   useSearchCanvasQuery,
   useRestoreCanvasesFromServerMutation,
   useGetYjsCanvasTokenQuery,
+  useBatchUpdateCanvasesMetadataMutation,
+  useBatchDeleteCanvasesMutation,
 } = canvasApi;

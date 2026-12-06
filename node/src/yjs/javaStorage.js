@@ -49,6 +49,7 @@ export class JavaStorage {
     if (!sharedSecret) throw new Error('JavaStorage: sharedSecret is required (YJS_SERVICE_SHARED_SECRET)')
     this.baseUrl = baseUrl.replace(/\/$/, '')
     this.authHeader = `Bearer ${sharedSecret}`
+    this._lastMetaText = new Map()
   }
 
   /**
@@ -94,7 +95,8 @@ export class JavaStorage {
         Authorization: this.authHeader,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ plainText })
+      body: JSON.stringify({ plainText }),
+      signal: AbortSignal.timeout(10_000)
     })
     if (!res.ok) {
       throw new Error(`_updateMeta(${docId}) failed: ${res.status} ${res.statusText}`)
@@ -125,16 +127,22 @@ export class JavaStorage {
         'Content-Type': 'application/octet-stream',
         'X-Yjs-State-Vector': toBase64(stateVector)
       },
-      body: update
+      body: update,
+      signal: AbortSignal.timeout(10_000)
     })
     if (!res.ok) {
       throw new Error(`persistDoc(${room}) failed: ${res.status} ${res.statusText}`)
     }
 
-    // Extract plainText and push to Java cache for ES indexing only for docs.
+    // Extract plainText and push to backend cache only when changed.
     if (type === 'doc') {
       const plainText = extractPlainText(ydoc, 'document-store')
-      if (plainText) {
+      if (plainText && this._lastMetaText.get(id) !== plainText) {
+        if (this._lastMetaText.size >= 1000) {
+          const oldest = this._lastMetaText.keys().next().value
+          if (oldest !== undefined) this._lastMetaText.delete(oldest)
+        }
+        this._lastMetaText.set(id, plainText)
         this._updateMeta(id, plainText).catch(err =>
           console.warn(`[JavaStorage] meta update skipped for doc ${id}: ${err.message}`)
         )

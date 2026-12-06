@@ -85,6 +85,7 @@ function rowToCanvasDto(r: LocalCanvas): CanvasDto {
     createdBy: null,
     backendUuid: r.backend_uuid ?? null,
     slug: r.slug ?? null,
+    updatedAt: r.updated_at ?? null,
   };
 }
 
