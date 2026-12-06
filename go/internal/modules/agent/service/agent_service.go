@@ -43,6 +43,16 @@ type AgentBackend interface {
 	SaveAgyPrompt(ctx context.Context, req dto.GemOpsSavePromptRequest, actor string) (map[string]interface{}, error)
 	DeleteAgyPrompt(ctx context.Context, id, actor string) (map[string]interface{}, error)
 	RunAgyCommand(ctx context.Context, req dto.GemOpsCustomCommandRequest, actor string) (map[string]interface{}, error)
+	ListAgyAccounts(ctx context.Context) (map[string]interface{}, error)
+	GetAgyAccountUsage(ctx context.Context, id string) (map[string]interface{}, error)
+	CaptureAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error)
+	ImportAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error)
+	StartAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error)
+	GetAgyLoginStatus(ctx context.Context, loginID string) (map[string]interface{}, error)
+	CompleteAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error)
+	CancelAgyLogin(ctx context.Context, loginID, actor string) (map[string]interface{}, error)
+	ActivateAgyAccount(ctx context.Context, id string, force bool, actor string) (map[string]interface{}, error)
+	DeleteAgyAccount(ctx context.Context, id string, force bool, actor string) (map[string]interface{}, error)
 	TriggerUpdate(ctx context.Context, req dto.GemOpsUpdateRequest, actor string) (map[string]interface{}, error)
 	CreateHarness(ctx context.Context, spec map[string]interface{}, actor string) (map[string]interface{}, error)
 	UpdateHarness(ctx context.Context, id string, spec map[string]interface{}, actor string) (map[string]interface{}, error)
@@ -203,6 +213,46 @@ func (s *AgentService) RunAgyCommand(ctx context.Context, req dto.GemOpsCustomCo
 		req.HarnessID = s.defaultHarness
 	}
 	return s.backend.RunAgyCommand(ctx, req, actor)
+}
+
+func (s *AgentService) ListAgyAccounts(ctx context.Context) (map[string]interface{}, error) {
+	return s.backend.ListAgyAccounts(ctx)
+}
+
+func (s *AgentService) GetAgyAccountUsage(ctx context.Context, id string) (map[string]interface{}, error) {
+	return s.backend.GetAgyAccountUsage(ctx, id)
+}
+
+func (s *AgentService) CaptureAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+	return s.backend.CaptureAgyAccount(ctx, body, actor)
+}
+
+func (s *AgentService) ImportAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+	return s.backend.ImportAgyAccount(ctx, body, actor)
+}
+
+func (s *AgentService) StartAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+	return s.backend.StartAgyLogin(ctx, body, actor)
+}
+
+func (s *AgentService) GetAgyLoginStatus(ctx context.Context, loginID string) (map[string]interface{}, error) {
+	return s.backend.GetAgyLoginStatus(ctx, loginID)
+}
+
+func (s *AgentService) CompleteAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+	return s.backend.CompleteAgyLogin(ctx, body, actor)
+}
+
+func (s *AgentService) CancelAgyLogin(ctx context.Context, loginID, actor string) (map[string]interface{}, error) {
+	return s.backend.CancelAgyLogin(ctx, loginID, actor)
+}
+
+func (s *AgentService) ActivateAgyAccount(ctx context.Context, id string, force bool, actor string) (map[string]interface{}, error) {
+	return s.backend.ActivateAgyAccount(ctx, id, force, actor)
+}
+
+func (s *AgentService) DeleteAgyAccount(ctx context.Context, id string, force bool, actor string) (map[string]interface{}, error) {
+	return s.backend.DeleteAgyAccount(ctx, id, force, actor)
 }
 
 func (s *AgentService) TriggerUpdate(ctx context.Context, req dto.GemOpsUpdateRequest, actor string) (map[string]interface{}, error) {

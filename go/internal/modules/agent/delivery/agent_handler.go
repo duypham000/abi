@@ -488,6 +488,159 @@ func (h *AgentHandler) RunAgyCommand(c *gin.Context) {
 	response.OK(c, "Agent command executed", res)
 }
 
+func (h *AgentHandler) ListAgyAccounts(c *gin.Context) {
+	res, err := h.svc.ListAgyAccounts(c.Request.Context())
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent accounts fetched", res)
+}
+
+func (h *AgentHandler) GetAgyAccountUsage(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		response.BadRequest(c, "Missing account id", nil)
+		return
+	}
+	res, err := h.svc.GetAgyAccountUsage(c.Request.Context(), id)
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent account usage fetched", res)
+}
+
+func (h *AgentHandler) CaptureAgyAccount(c *gin.Context) {
+	var body map[string]interface{}
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			response.BadRequest(c, "Invalid capture request body", err)
+			return
+		}
+	}
+	if body == nil {
+		body = map[string]interface{}{}
+	}
+	res, err := h.svc.CaptureAgyAccount(c.Request.Context(), body, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent account captured", res)
+}
+
+func (h *AgentHandler) ImportAgyAccount(c *gin.Context) {
+	var body map[string]interface{}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "Invalid import request body", err)
+		return
+	}
+	res, err := h.svc.ImportAgyAccount(c.Request.Context(), body, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent account imported", res)
+}
+
+func (h *AgentHandler) StartAgyLogin(c *gin.Context) {
+	var body map[string]interface{}
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			response.BadRequest(c, "Invalid login start body", err)
+			return
+		}
+	}
+	if body == nil {
+		body = map[string]interface{}{}
+	}
+	res, err := h.svc.StartAgyLogin(c.Request.Context(), body, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent OAuth login started", res)
+}
+
+func (h *AgentHandler) GetAgyLoginStatus(c *gin.Context) {
+	loginID := strings.TrimSpace(c.Param("loginId"))
+	if loginID == "" {
+		response.BadRequest(c, "Missing loginId", nil)
+		return
+	}
+	res, err := h.svc.GetAgyLoginStatus(c.Request.Context(), loginID)
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent login status fetched", res)
+}
+
+func (h *AgentHandler) CompleteAgyLogin(c *gin.Context) {
+	var body map[string]interface{}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		response.BadRequest(c, "Invalid login complete body", err)
+		return
+	}
+	res, err := h.svc.CompleteAgyLogin(c.Request.Context(), body, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent OAuth login completed", res)
+}
+
+func (h *AgentHandler) CancelAgyLogin(c *gin.Context) {
+	loginID := strings.TrimSpace(c.Param("loginId"))
+	if loginID == "" {
+		response.BadRequest(c, "Missing loginId", nil)
+		return
+	}
+	res, err := h.svc.CancelAgyLogin(c.Request.Context(), loginID, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent OAuth login cancelled", res)
+}
+
+func (h *AgentHandler) ActivateAgyAccount(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		response.BadRequest(c, "Missing account id", nil)
+		return
+	}
+	var body struct {
+		Force bool `json:"force"`
+	}
+	if c.Request.ContentLength > 0 {
+		_ = c.ShouldBindJSON(&body)
+	}
+	force := body.Force || c.Query("force") == "1" || strings.EqualFold(c.Query("force"), "true")
+	res, err := h.svc.ActivateAgyAccount(c.Request.Context(), id, force, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent account activated", res)
+}
+
+func (h *AgentHandler) DeleteAgyAccount(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		response.BadRequest(c, "Missing account id", nil)
+		return
+	}
+	force := c.Query("force") == "1" || strings.EqualFold(c.Query("force"), "true")
+	res, err := h.svc.DeleteAgyAccount(c.Request.Context(), id, force, h.resolveActor(c))
+	if err != nil {
+		h.writeUpstreamError(c, err)
+		return
+	}
+	response.OK(c, "Agent account deleted", res)
+}
+
 func (h *AgentHandler) TriggerUpdate(c *gin.Context) {
 	var req dto.GemOpsUpdateRequest
 	if c.Request.ContentLength > 0 {
