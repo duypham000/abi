@@ -179,7 +179,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     editorRef.current = e;
   }, []);
 
-  const [pauseAutoPush, setPauseAutoPush] = useState(false);
+  const pauseAutoPushRef = useRef(false);
   const notifyLocalPushedRef = useRef<(pushed: DocBaseSnapshot) => void>(() => {});
   const handleRemotePushSuccess = useCallback((pushed: DocBaseSnapshot) => {
     notifyLocalPushedRef.current(pushed);
@@ -208,11 +208,10 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     getLatestSnapshot,
     applyExternalSyncedDoc,
     setCollabActive,
-    editorRemoteHash,
   } = useDocEditor(docId, {
     editorRef,
     autoSave: editorSettings.autoSave,
-    pauseAutoRemotePush: pauseAutoPush,
+    pauseAutoRemotePushRef: pauseAutoPushRef,
     onRemotePushSuccess: handleRemotePushSuccess,
   });
 
@@ -221,7 +220,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     isCheckingBackendSync,
     isApplyingBackendSync,
     syncAnalysis,
-    shouldPauseAutoPush,
     checkBackendSyncStatus,
     confirmPullFromServer,
     confirmAutoMergeFromServer,
@@ -230,15 +228,12 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   } = useBackendDocSync({
     docId,
     doc,
-    editorRemoteHash,
     getLatestSnapshot,
     applyExternalSyncedDoc,
+    pauseAutoPushRef,
   });
 
   notifyLocalPushedRef.current = notifyLocalPushed;
-  useEffect(() => {
-    setPauseAutoPush(shouldPauseAutoPush);
-  }, [shouldPauseAutoPush]);
 
   const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
   if (initialFetchDoneRef.current.docId !== docId) {
@@ -247,7 +242,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   if (doc && !isFetching) {
     initialFetchDoneRef.current.done = true;
   }
-  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
+  const effectivelyLoading = !initialFetchDoneRef.current.done && (isLoading || isFetching);
 
   const { openDocPopup } = useDocPopup();
   const [deleteDoc] = useDeleteDocMutation();
@@ -268,8 +263,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const [hasConflict, setHasConflict] = useState(false);
   const [remoteUpdated, setRemoteUpdated] = useState(false);
   const [conflictSnapshot, setConflictSnapshot] = useState<GitConflictItem | null>(null);
-
-  const checkStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { data: githubUser } = useGetGithubUserQuery();
   const hasGit = Boolean(
@@ -364,14 +357,13 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     isOnlineDoc
   );
 
-  // Lock editor mode once mounted for this docId if user already started editing in solo mode
+  // Lock editor mode permanently for this docId session once mounted so DocEditorBody
+  // NEVER unmounts/remounts mid-session (which would reset scroll, cursor, and view).
   const mountedModeRef = useRef<{ docId: number; mode: "solo" | "collab" } | null>(null);
   if (mountedModeRef.current?.docId !== docId) {
     mountedModeRef.current = null;
   }
-  const readyToMountEditor =
-    !isLoading &&
-    !(isFetching && !initialFetchDoneRef.current.done);
+  const readyToMountEditor = !effectivelyLoading;
 
   if (readyToMountEditor && !mountedModeRef.current) {
     mountedModeRef.current = {
@@ -380,7 +372,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     };
   }
   const effectiveCollab =
-    mountedModeRef.current?.mode === "solo" && isDirty ? null : rawCollaboration;
+    mountedModeRef.current?.mode === "solo" ? null : rawCollaboration;
 
   useEffect(() => {
     setCollabActive(Boolean(effectiveCollab));
@@ -594,13 +586,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (blocks: any[], meta?: BlockNoteChangeMeta) => {
       baseHandleBlocksChange(blocks, meta);
-      if (!hasGit) return;
-      if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
-      checkStatusTimerRef.current = setTimeout(() => {
-        void checkCurrentFileStatus(blocks, undefined, { fetchRemote: false });
-      }, 800);
     },
-    [baseHandleBlocksChange, checkCurrentFileStatus, hasGit]
+    [baseHandleBlocksChange]
   );
 
   const handleTitleChange = useCallback(
@@ -609,13 +596,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       if (panelMode && docId > 0) {
         updatePanelTitle(PANEL_TYPES.DOC_EDITOR, { id: docId }, newTitle || "Untitled");
       }
-      if (!hasGit) return;
-      if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
-      checkStatusTimerRef.current = setTimeout(() => {
-        void checkCurrentFileStatus(undefined, newTitle, { fetchRemote: false });
-      }, 800);
     },
-    [baseHandleTitleChange, panelMode, docId, updatePanelTitle, checkCurrentFileStatus, hasGit]
+    [baseHandleTitleChange, panelMode, docId, updatePanelTitle]
   );
 
   useEffect(() => {
@@ -624,19 +606,13 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     }
   }, [panelMode, docId, doc?.title, updatePanelTitle]);
 
-  useEffect(() => {
-    if (doc?.id && hasGit) {
-      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
-    }
-  }, [doc?.id, hasGit, checkCurrentFileStatus]);
-
+  // Check Git file status ONCE when entering docId (never on keystrokes or window focus)
+  const gitCheckedDocIdRef = useRef<number | null>(null);
   useEffect(() => {
     if (!doc?.id || !hasGit) return;
-    const onFocus = () => {
-      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    if (gitCheckedDocIdRef.current === doc.id) return;
+    gitCheckedDocIdRef.current = doc.id;
+    void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
   }, [doc?.id, hasGit, checkCurrentFileStatus]);
 
   const applyGitContentToEditor = useCallback(
@@ -819,7 +795,47 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   };
 
   const docMeta = useMemo(() => parseDocMetadata(doc?.metadata ?? null), [doc?.metadata]);
-  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id, doc?.content]);
+  // Freeze initialBlocks once per docId so typing/livePatch never changes the prop passed to memo(DocEditorBody)
+  const initialBlocksRef = useRef<{ docId: number; blocks: unknown[]; ready: boolean }>({
+    docId: -1,
+    blocks: [],
+    ready: false,
+  });
+  if (initialBlocksRef.current.docId !== docId) {
+    initialBlocksRef.current = { docId, blocks: [], ready: false };
+  }
+  if (!initialBlocksRef.current.ready && doc?.content !== undefined) {
+    initialBlocksRef.current = {
+      docId,
+      blocks: parseInitialBlocks(doc.content),
+      ready: true,
+    };
+  }
+  const initialBlocks = initialBlocksRef.current.blocks;
+
+  const handleAskAI = useCallback(
+    ({ blockId, language, code }: { blockId: string; language: string; code: string }) => {
+      const curTitle = docForGitRef.current?.title || `Doc #${docId}`;
+      useAgentStore.getState().requestAskAI({
+        id: `askai-${blockId}`,
+        prompt: `Review and explain or improve this ${language || "code"} block from "${curTitle}":\n\n\`\`\`${language || "text"}\n${code}\n\`\`\``,
+        scenarioHint: "fullstack",
+        sourceView: "doc",
+        autoSubmit: false,
+        contextItems: [
+          {
+            id: `doc-block-${docId}-${blockId}`,
+            kind: "doc",
+            title: `${curTitle} (${language || "code"})`,
+            excerpt: code.slice(0, 280),
+            language,
+            sourceId: docId,
+          },
+        ],
+      });
+    },
+    [docId]
+  );
 
   function handleSettingsChange(next: EditorSettings) {
     setEditorSettings(next);
@@ -1411,32 +1427,10 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
               <DocEditorBody
                 key={`${docId}-${collaboration ? "collab" : "solo"}`}
                 docId={docId}
-                initialBlocks={
-                  collaboration && editorRef.current?.document?.length
-                    ? editorRef.current.document
-                    : (initialBlocks as any)
-                }
+                initialBlocks={initialBlocks as any}
                 onBlocksChange={handleBlocksChange}
                 onEditorReady={handleEditorReady}
-                onAskAI={({ blockId, language, code }) => {
-                  useAgentStore.getState().requestAskAI({
-                    id: `askai-${blockId}`,
-                    prompt: `Review and explain or improve this ${language || "code"} block from "${doc?.title || `Doc #${docId}`}":\n\n\`\`\`${language || "text"}\n${code}\n\`\`\``,
-                    scenarioHint: "fullstack",
-                    sourceView: "doc",
-                    autoSubmit: false,
-                    contextItems: [
-                      {
-                        id: `doc-block-${docId}-${blockId}`,
-                        kind: "doc",
-                        title: `${doc?.title || `Doc #${docId}`} (${language || "code"})`,
-                        excerpt: code.slice(0, 280),
-                        language,
-                        sourceId: docId,
-                      },
-                    ],
-                  });
-                }}
+                onAskAI={handleAskAI}
                 collaboration={collaboration}
               />
             </div>

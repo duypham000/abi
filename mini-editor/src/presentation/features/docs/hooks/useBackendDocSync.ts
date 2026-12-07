@@ -33,9 +33,9 @@ import { parseDocContentBlocks } from "../utils/docSyncMergeEngine";
 export interface UseBackendDocSyncOptions {
   docId: number;
   doc: DocDto | null;
-  editorRemoteHash: string | null;
   getLatestSnapshot: () => DocEditableSnapshot | null;
   applyExternalSyncedDoc: (syncedDoc: DocDto) => void;
+  pauseAutoPushRef?: React.MutableRefObject<boolean>;
 }
 
 export interface PreparedBackendSyncAction {
@@ -70,9 +70,9 @@ function toBaseSnapshot(d: {
 export function useBackendDocSync({
   docId,
   doc,
-  editorRemoteHash,
   getLatestSnapshot,
   applyExternalSyncedDoc,
+  pauseAutoPushRef,
 }: UseBackendDocSyncOptions) {
   const dispatch = useDispatch<AppDispatch>();
   const isOnline = useSelector(selectIsOnline);
@@ -248,7 +248,8 @@ export function useBackendDocSync({
     return p;
   }, [fetchRemoteDoc, computeCurrentLocalSnapshot, dispatch]);
 
-  // Run ONCE when entering a doc (when online & doc has backend identity)
+  // Run ONCE when entering a doc (when online & doc has backend identity).
+  // Never re-runs on keystrokes or edits.
   const docBackendUuid = doc?.backendUuid ?? null;
   useEffect(() => {
     if (!Number.isFinite(docId) || docId <= 0) return;
@@ -267,24 +268,6 @@ export function useBackendDocSync({
     checkedDocIdRef.current = docId;
     void checkBackendSyncStatus();
   }, [docId, Boolean(doc), docBackendUuid, isOnline, checkBackendSyncStatus]);
-
-  // Passive in-memory status re-evaluation when user edits locally (ZERO network requests!)
-  useEffect(() => {
-    if (!editorRemoteHash) return;
-    const serverDoc = lastServerDocRef.current;
-    if (!serverDoc) return;
-    const liveLocal = computeCurrentLocalSnapshot();
-    if (!liveLocal) return;
-
-    const analysis = analyzeBackendDocSync({
-      base: baseSnapshotRef.current,
-      local: liveLocal,
-      server: toBaseSnapshot(serverDoc),
-      syncedHash: syncedHashRef.current,
-    });
-    setSyncAnalysis(analysis);
-    setBackendSyncStatus(analysis.status);
-  }, [editorRemoteHash, computeCurrentLocalSnapshot]);
 
   /**
    * Called after user explicitly confirms fast-forward pull ("behind" -> overwrite local with server).
@@ -487,6 +470,10 @@ export function useBackendDocSync({
     backendSyncStatus === "behind" ||
     backendSyncStatus === "mergeable" ||
     backendSyncStatus === "conflict";
+
+  if (pauseAutoPushRef) {
+    pauseAutoPushRef.current = shouldPauseAutoPush;
+  }
 
   const isOutdated = shouldPauseAutoPush;
 

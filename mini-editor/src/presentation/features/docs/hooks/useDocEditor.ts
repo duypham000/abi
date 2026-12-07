@@ -39,6 +39,7 @@ export interface UseDocEditorOptions {
   autoSave?: boolean;
   isCollabActive?: boolean;
   pauseAutoRemotePush?: boolean;
+  pauseAutoRemotePushRef?: React.MutableRefObject<boolean>;
   onRemotePushSuccess?: (pushed: DocBaseSnapshot) => void;
 }
 
@@ -115,13 +116,18 @@ export function useDocEditor(
   const pauseAutoRemotePush = isOptionsObj(optionsOrRef)
     ? Boolean(optionsOrRef.pauseAutoRemotePush)
     : false;
+  const externalPauseAutoPushRef = isOptionsObj(optionsOrRef)
+    ? optionsOrRef.pauseAutoRemotePushRef
+    : undefined;
   const onRemotePushSuccess = isOptionsObj(optionsOrRef)
     ? optionsOrRef.onRemotePushSuccess
     : undefined;
   const isCollabActiveRef = useRef(isCollabActive);
   isCollabActiveRef.current = isCollabActive;
-  const pauseAutoRemotePushRef = useRef(pauseAutoRemotePush);
-  pauseAutoRemotePushRef.current = pauseAutoRemotePush;
+  const internalPauseAutoRemotePushRef = useRef(pauseAutoRemotePush);
+  internalPauseAutoRemotePushRef.current = pauseAutoRemotePush;
+  const isAutoRemotePushPaused = () =>
+    Boolean(externalPauseAutoPushRef?.current || internalPauseAutoRemotePushRef.current);
   const onRemotePushSuccessRef = useRef(onRemotePushSuccess);
   onRemotePushSuccessRef.current = onRemotePushSuccess;
   const suppressOnChangeRef = useRef(false);
@@ -801,13 +807,13 @@ export function useDocEditor(
       // unless paused because server is ahead/conflicted (Git non-fast-forward guard).
       if (
         isOnlineRef.current &&
-        !pauseAutoRemotePushRef.current &&
+        !isAutoRemotePushPaused() &&
         (!hasRemoteIdentityRef.current || nextRemoteHash !== remoteSyncedHashRef.current)
       ) {
         if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current);
         remoteTimerRef.current = setTimeout(() => {
           remoteTimerRef.current = null;
-          if (!pauseAutoRemotePushRef.current) {
+          if (!isAutoRemotePushPaused()) {
             void saveRemoteNow({ explicit: false });
           }
         }, remoteDelay);
@@ -836,7 +842,7 @@ export function useDocEditor(
     }
     if (
       isOnlineRef.current &&
-      !pauseAutoRemotePushRef.current &&
+      !isAutoRemotePushPaused() &&
       editorRemoteHashRef.current &&
       (!hasRemoteIdentityRef.current || editorRemoteHashRef.current !== remoteSyncedHashRef.current)
     ) {
