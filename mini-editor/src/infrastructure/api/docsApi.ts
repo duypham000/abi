@@ -1,12 +1,11 @@
 import { baseApi, PageResult, ScrollResult } from "./baseApi";
-import type { DocDto, DocRemoteDiff, DocRequest, DocRevisionDto, DocRevisionSummaryDto, BinAnalysisDto } from "@/core/interfaces/docs";
+import type { DocBaseSnapshot, DocDto, DocRequest, DocRevisionDto, DocRevisionSummaryDto, BinAnalysisDto } from "@/core/interfaces/docs";
 import type { EsIndexInfo } from "@/core/interfaces/search";
 import { parseOrHashId } from "@/core/utils/idUtils";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { getAccessToken } from "@/infrastructure/tauri/authBridge";
 import { enqueue, clearQueueForEntity } from "@/infrastructure/tauri/outboxService";
 import { clearTombstones, clearAllTombstones } from "@/infrastructure/tauri/tombstoneService";
-import { setDocSyncConflict, clearDocSyncConflict } from "@/presentation/store/docsSlice";
 
 export type DeleteScope = "local" | "server";
 export type DeleteDocArg = number | { id: number; scope?: DeleteScope };
@@ -20,7 +19,6 @@ import {
   deleteDocFromSqlite,
   searchDocsInSqlite,
   cacheDoc,
-  clearBackendUuid,
   linkRemoteDocToLocal,
   normalizeDocStatus,
   deduplicateLocalDocs,
@@ -179,117 +177,17 @@ export const docsApi = baseApi.injectEndpoints({
     }),
 
     getDocById: builder.query<DocDto, number>({
-      queryFn: async (id, api, _extraOptions, fetchWithBaseQuery) => {
+      queryFn: async (id, _api, _extraOptions, fetchWithBaseQuery) => {
         if (isTauri()) {
           try {
-            const local = await getDocFromSqlite(id);
-            if (local) {
-              const connectivity = (api.getState() as { app?: { connectivity?: string } })?.app?.connectivity;
-              if (!local.backendUuid || connectivity === "offline") {
-                return { data: { ...local, remoteStatus: "local-only" } };
-              }
-
-              const token = await getAccessToken();
-              if (!token || token === "local-standalone-token") {
-                return { data: { ...local, remoteStatus: "local-only" } };
-              }
-
-              const remoteUuid = local.backendUuid;
-              const startEpoch = getDocEpoch(id);
-              const syncSingle = async () => {
-                try {
-                  const res = await fetchWithBaseQuery(`/docs/${remoteUuid}`);
-                  if (getDocEpoch(id) !== startEpoch) {
-                    return;
-                  }
-                  if (res.data) {
-                    const preSnap = await getDocSyncSnapshot(id);
-                    if (getDocEpoch(id) !== startEpoch) {
-                      return;
-                    }
-                    const serverDoc = normalizeRemoteDoc(res.data);
-                    const serverRemoteHash = computeDocRemoteHashSync({
-                      title: serverDoc.title,
-                      content: serverDoc.content,
-                      status: serverDoc.status,
-                    });
-
-                    if (preSnap && serverRemoteHash !== preSnap.remoteHash) {
-                      const remoteDiff: DocRemoteDiff = {
-                        docId: id,
-                        localDoc: preSnap.doc,
-                        serverDoc,
-                        localRemoteHash: preSnap.remoteHash,
-                        serverRemoteHash,
-                        detectedAt: new Date().toISOString(),
-                      };
-                      api.dispatch(setDocSyncConflict(remoteDiff));
-                      api.dispatch(
-                        docsApi.util.upsertQueryData("getDocById", id, {
-                          ...preSnap.doc,
-                          remoteStatus: "online",
-                          remoteDiff,
-                        })
-                      );
-                      return;
-                    }
-
-                    api.dispatch(clearDocSyncConflict(id));
-                    const linked = await linkRemoteDocToLocal(id, res.data as Record<string, unknown>, {
-                      force: true,
-                    });
-                    if (getDocEpoch(id) !== startEpoch) {
-                      return;
-                    }
-                    const snap = await getDocSyncSnapshot(id);
-                    const nextDoc = snap?.doc ?? linked ?? local;
-                    api.dispatch(
-                      docsApi.util.upsertQueryData("getDocById", id, {
-                        ...nextDoc,
-                        remoteStatus: snap?.hasUnsyncedRemoteChanges ? "local-only" : "online",
-                        remoteDiff: null,
-                      })
-                    );
-                  } else if (res.error && (res.error as { status?: number }).status === 404) {
-                    if (getDocEpoch(id) !== startEpoch) {
-                      return;
-                    }
-                    await clearBackendUuid(id);
-                    api.dispatch(
-                      docsApi.util.upsertQueryData("getDocById", id, {
-                        ...local,
-                        backendUuid: null,
-                        syncedHash: null,
-                        remoteStatus: "local-only",
-                      })
-                    );
-                  } else {
-                    if (getDocEpoch(id) !== startEpoch) {
-                      return;
-                    }
-                    api.dispatch(
-                      docsApi.util.upsertQueryData("getDocById", id, {
-                        ...local,
-                        remoteStatus: "local-only",
-                      })
-                    );
-                  }
-                } catch {
-                  if (getDocEpoch(id) !== startEpoch) {
-                    return;
-                  }
-                  api.dispatch(
-                    docsApi.util.upsertQueryData("getDocById", id, {
-                      ...local,
-                      remoteStatus: "local-only",
-                    })
-                  );
-                }
+            const snap = await getDocSyncSnapshot(id);
+            if (snap) {
+              return {
+                data: {
+                  ...snap.doc,
+                  remoteStatus: snap.backendUuid ? "online" : "local-only",
+                },
               };
-              setTimeout(() => {
-                void syncSingle();
-              }, 0);
-              return { data: { ...local, remoteStatus: "pending" } };
             }
           } catch {
             // fallback sang backend fetch
@@ -306,6 +204,31 @@ export const docsApi = baseApi.injectEndpoints({
         return { error: result.error as any };
       },
       providesTags: (_res, _err, id) => [{ type: "Doc" as const, id }],
+    }),
+
+    /**
+     * Read-only remote fetch used by useBackendDocSync to inspect server state
+     * without mutating local SQLite, RTK getDocById cache, or open editor blocks.
+     */
+    fetchRemoteDoc: builder.query<
+      { doc: DocDto | null; notFound?: boolean },
+      { remoteId: string }
+    >({
+      queryFn: async ({ remoteId }, _api, _extraOptions, fetchWithBaseQuery) => {
+        const token = await getAccessToken();
+        if (!token || token === "local-standalone-token") {
+          return { data: { doc: null } };
+        }
+        const result = await fetchWithBaseQuery(`/docs/${remoteId}`);
+        if (result.data) {
+          return { data: { doc: normalizeRemoteDoc(result.data) } };
+        }
+        const errStatus = (result.error as { status?: number } | undefined)?.status;
+        if (errStatus === 404) {
+          return { data: { doc: null, notFound: true } };
+        }
+        return { error: result.error as any };
+      },
     }),
 
     createDoc: builder.mutation<DocDto, DocRequest>({
@@ -393,6 +316,11 @@ export const docsApi = baseApi.injectEndpoints({
           content: body.content,
           status: body.status,
         });
+        const sentBaseSnapshot: DocBaseSnapshot = {
+          title: body.title || "Untitled",
+          content: body.content ?? null,
+          status: normalizeDocStatus(body.status),
+        };
         const resolvedSlug = localDoc?.slug || body.slug || `doc-${id}`;
         const goPayload = toGoDocPayload({ ...body, slug: resolvedSlug }, localDoc?.id ?? id);
         let remoteSyncError: string | null = null;
@@ -414,6 +342,7 @@ export const docsApi = baseApi.injectEndpoints({
                   ? await linkRemoteDocToLocal(id, result.data as Record<string, unknown>, {
                     force: true,
                     confirmedRemoteHash: sentRemoteHash,
+                    confirmedSyncedSnapshot: sentBaseSnapshot,
                   })
                   : null;
                 const finalDoc: DocDto = {
@@ -447,6 +376,7 @@ export const docsApi = baseApi.injectEndpoints({
                   ? await linkRemoteDocToLocal(id, createRes.data as Record<string, unknown>, {
                     force: true,
                     confirmedRemoteHash: sentRemoteHash,
+                    confirmedSyncedSnapshot: sentBaseSnapshot,
                   })
                   : null;
                 const finalDoc: DocDto = {
@@ -503,7 +433,7 @@ export const docsApi = baseApi.injectEndpoints({
         }
         return { error: result.error as any };
       },
-      invalidatesTags: (_res, _err, { id }) => [{ type: "Doc" as const, id }, "Doc"],
+      invalidatesTags: ["Doc"],
     }),
 
     deleteDoc: builder.mutation<void, DeleteDocArg>({
@@ -968,6 +898,7 @@ export const {
   useLazyDocsQuery,
   useGetDocByIdQuery,
   useLazyGetDocByIdQuery,
+  useLazyFetchRemoteDocQuery,
   useCreateDocMutation,
   useUpdateDocMutation,
   useDeleteDocMutation,

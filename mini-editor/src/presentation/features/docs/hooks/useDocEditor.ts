@@ -10,10 +10,9 @@ import {
 } from "@/presentation/store/docsSlice";
 import { setPageTitle, selectIsOnline, connectionLost } from "@/presentation/store/appSlice";
 import type { AppDispatch, RootState } from "@/presentation/store";
-import type { DocDto, DocMetadata, DocRequest } from "@/core/interfaces/docs";
+import type { DocBaseSnapshot, DocDto, DocMetadata, DocRequest } from "@/core/interfaces/docs";
 import { serializeDocMetadata } from "@/core/interfaces/docs";
 import {
-  canonicalizeDocContent,
   computeDocLocalHashSync,
   computeDocRemoteHashSync,
   normalizeDocStatusValue,
@@ -39,6 +38,8 @@ export interface UseDocEditorOptions {
   editorRef?: React.MutableRefObject<any>;
   autoSave?: boolean;
   isCollabActive?: boolean;
+  pauseAutoRemotePush?: boolean;
+  onRemotePushSuccess?: (pushed: DocBaseSnapshot) => void;
 }
 
 export interface DocEditableSnapshot {
@@ -111,8 +112,18 @@ export function useDocEditor(
   const editorRef = isOptionsObj(optionsOrRef) ? optionsOrRef.editorRef : optionsOrRef;
   const autoSave = isOptionsObj(optionsOrRef) ? (optionsOrRef.autoSave ?? true) : true;
   const isCollabActive = isOptionsObj(optionsOrRef) ? Boolean(optionsOrRef.isCollabActive) : false;
+  const pauseAutoRemotePush = isOptionsObj(optionsOrRef)
+    ? Boolean(optionsOrRef.pauseAutoRemotePush)
+    : false;
+  const onRemotePushSuccess = isOptionsObj(optionsOrRef)
+    ? optionsOrRef.onRemotePushSuccess
+    : undefined;
   const isCollabActiveRef = useRef(isCollabActive);
   isCollabActiveRef.current = isCollabActive;
+  const pauseAutoRemotePushRef = useRef(pauseAutoRemotePush);
+  pauseAutoRemotePushRef.current = pauseAutoRemotePush;
+  const onRemotePushSuccessRef = useRef(onRemotePushSuccess);
+  onRemotePushSuccessRef.current = onRemotePushSuccess;
   const suppressOnChangeRef = useRef(false);
 
   const dispatch = useDispatch<AppDispatch>();
@@ -405,39 +416,6 @@ export function useDocEditor(
             editorSnapshotRef.current = snapshotFromDoc(snap.doc);
             setLivePatch(null);
             setEditorHashes(snap.localHash, snap.remoteHash);
-            // If backendData just arrived with fresh content in solo mode and editor is mounted, sync blocks only if canonical content differs
-            const ed = editorRef?.current;
-            if (
-              ed &&
-              !isCollabActiveRef.current &&
-              backendData &&
-              !error &&
-              !backendData.remoteDiff &&
-              !reduxSyncConflict &&
-              backendData.remoteStatus === "online" &&
-              !snap.hasUnsyncedRemoteChanges &&
-              snap.doc.content
-            ) {
-              try {
-                const currentCanonical = canonicalizeDocContent(JSON.stringify(ed.document));
-                const nextCanonical = canonicalizeDocContent(snap.doc.content);
-                if (currentCanonical !== nextCanonical) {
-                  const parsed = JSON.parse(snap.doc.content);
-                  if (Array.isArray(parsed) && parsed.length > 0) {
-                    suppressOnChangeRef.current = true;
-                    try {
-                      ed.replaceBlocks(ed.document, parsed);
-                    } finally {
-                      queueMicrotask(() => {
-                        suppressOnChangeRef.current = false;
-                      });
-                    }
-                  }
-                }
-              } catch {
-                // ignore parse/replace errors
-              }
-            }
           }
           return;
         }
@@ -692,9 +670,15 @@ export function useDocEditor(
             setLastSyncedRemoteAt(nowIso);
             setLastError(null);
 
+            const pushedBase: DocBaseSnapshot = {
+              title: snap.title,
+              content: snap.content,
+              status: snap.status,
+            };
             if (isTauri()) {
-              await markRemoteSynced(targetId, snapRemoteHash, returned.backendUuid);
+              await markRemoteSynced(targetId, snapRemoteHash, returned.backendUuid, pushedBase);
             }
+            onRemotePushSuccessRef.current?.(pushedBase);
 
             if (
               (explicit || !isTauri()) &&
@@ -813,15 +797,19 @@ export function useDocEditor(
         }, localDelay);
       }
 
-      // Auto-sync both DRAFT and PUBLISHED docs to backend when online so server & local never diverge
+      // Auto-sync both DRAFT and PUBLISHED docs to backend when online,
+      // unless paused because server is ahead/conflicted (Git non-fast-forward guard).
       if (
         isOnlineRef.current &&
+        !pauseAutoRemotePushRef.current &&
         (!hasRemoteIdentityRef.current || nextRemoteHash !== remoteSyncedHashRef.current)
       ) {
         if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current);
         remoteTimerRef.current = setTimeout(() => {
           remoteTimerRef.current = null;
-          void saveRemoteNow({ explicit: false });
+          if (!pauseAutoRemotePushRef.current) {
+            void saveRemoteNow({ explicit: false });
+          }
         }, remoteDelay);
       }
     },
@@ -848,6 +836,7 @@ export function useDocEditor(
     }
     if (
       isOnlineRef.current &&
+      !pauseAutoRemotePushRef.current &&
       editorRemoteHashRef.current &&
       (!hasRemoteIdentityRef.current || editorRemoteHashRef.current !== remoteSyncedHashRef.current)
     ) {
@@ -1095,6 +1084,7 @@ export function useDocEditor(
       syncConflict: null,
       hasServerDiff: false,
       dismissSyncConflict: () => {},
+      editorRemoteHash: null as string | null,
     };
   }
 
@@ -1128,5 +1118,6 @@ export function useDocEditor(
     syncConflict,
     hasServerDiff,
     dismissSyncConflict,
+    editorRemoteHash,
   };
 }

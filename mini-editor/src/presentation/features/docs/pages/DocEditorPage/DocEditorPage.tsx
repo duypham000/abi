@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useSelector, useDispatch } from "react-redux";
 import { useLayoutManager } from "@/presentation/layout/golden/useLayoutManager";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
-import { message } from "antd";
+import { Modal, message } from "antd";
 import Sidebar from "@/presentation/features/dashboard/components/Sidebar";
 import { AppBar } from "@/presentation/components/AppBar";
 import { type RootState, type AppDispatch } from "@/presentation/store";
@@ -11,8 +11,9 @@ import { setCurrentDocId } from "@/presentation/store/docsSlice";
 import { useDeleteDocMutation, useCreateDocMutation, useRestoreDocsFromServerMutation, docsApi, type DeleteScope } from "@/infrastructure/api/docsApi";
 import { cacheDoc } from "@/infrastructure/tauri/docCacheService";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
-import { parseDocMetadata } from "@/core/interfaces/docs";
+import { parseDocMetadata, type DocBaseSnapshot } from "@/core/interfaces/docs";
 import { useDocEditor } from "../../hooks/useDocEditor";
+import { useBackendDocSync } from "../../hooks/useBackendDocSync";
 import { usePersistedState } from "@/presentation/hooks/usePersistedState";
 import { parseOrHashId } from "@/core/utils/idUtils";
 import { useDocPopup } from "@/presentation/hooks/useDocPopup";
@@ -178,6 +179,12 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     editorRef.current = e;
   }, []);
 
+  const [pauseAutoPush, setPauseAutoPush] = useState(false);
+  const notifyLocalPushedRef = useRef<(pushed: DocBaseSnapshot) => void>(() => {});
+  const handleRemotePushSuccess = useCallback((pushed: DocBaseSnapshot) => {
+    notifyLocalPushedRef.current(pushed);
+  }, []);
+
   const {
     doc,
     isSavedOnline,
@@ -201,9 +208,37 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     getLatestSnapshot,
     applyExternalSyncedDoc,
     setCollabActive,
-    hasServerDiff,
-    dismissSyncConflict,
-  } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
+    editorRemoteHash,
+  } = useDocEditor(docId, {
+    editorRef,
+    autoSave: editorSettings.autoSave,
+    pauseAutoRemotePush: pauseAutoPush,
+    onRemotePushSuccess: handleRemotePushSuccess,
+  });
+
+  const {
+    backendSyncStatus,
+    isCheckingBackendSync,
+    isApplyingBackendSync,
+    syncAnalysis,
+    shouldPauseAutoPush,
+    checkBackendSyncStatus,
+    confirmPullFromServer,
+    confirmAutoMergeFromServer,
+    publishConflictForMergePage,
+    notifyLocalPushed,
+  } = useBackendDocSync({
+    docId,
+    doc,
+    editorRemoteHash,
+    getLatestSnapshot,
+    applyExternalSyncedDoc,
+  });
+
+  notifyLocalPushedRef.current = notifyLocalPushed;
+  useEffect(() => {
+    setPauseAutoPush(shouldPauseAutoPush);
+  }, [shouldPauseAutoPush]);
 
   const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
   if (initialFetchDoneRef.current.docId !== docId) {
@@ -355,7 +390,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const pageLoading = effectivelyLoading;
 
   const handleOpenSyncMerge = useCallback(() => {
-    dismissSyncConflict();
     if (panelMode) {
       openPanel(
         PANEL_TYPES.DOC_SYNC_MERGE,
@@ -365,7 +399,117 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     } else {
       navigate(`/docs/${docId}/sync`);
     }
-  }, [dismissSyncConflict, panelMode, openPanel, docId, doc?.title, navigate]);
+  }, [panelMode, openPanel, docId, doc?.title, navigate]);
+
+  const handleCheckBackendSyncStatus = useCallback(async () => {
+    const res = await checkBackendSyncStatus();
+    if (res.error) {
+      message.error("Không thể kiểm tra trạng thái Server: " + res.error);
+      return;
+    }
+    if (res.status === "local-only") {
+      message.info("Tài liệu này chưa có trên Server (chỉ lưu trên máy).");
+    } else if (res.status === "synced") {
+      message.success("Tài liệu đã đồng bộ hoàn toàn với Server!");
+    } else if (res.status === "ahead") {
+      message.info("Bản trên máy đang mới hơn Server — Nhấn Ctrl+S để lưu lên Server.");
+    } else if (res.status === "behind") {
+      const ins = res.analysis?.insertions ?? 0;
+      const del = res.analysis?.deletions ?? 0;
+      message.info(`Server có bản cập nhật mới (+${ins}/-${del} dòng) — Nhấn nút Sync để kéo về.`);
+    } else if (res.status === "mergeable") {
+      message.info("Server có thay đổi ở các dòng khác (không xung đột) — Nhấn nút Sync để kéo & tự động gộp.");
+    } else if (res.status === "conflict") {
+      message.warning(`Phát hiện xung đột ${res.analysis?.conflictCount ?? 1} đoạn với Server — Nhấn nút Sync để mở Merge.`);
+    }
+  }, [checkBackendSyncStatus]);
+
+  const handleBackendSyncClick = useCallback(async () => {
+    const prepared = await checkBackendSyncStatus();
+    if (prepared.error) {
+      message.error("Không thể kiểm tra trạng thái Server: " + prepared.error);
+      return;
+    }
+    if (prepared.status === "local-only") {
+      message.info("Tài liệu này chưa có bản lưu trên Server.");
+      return;
+    }
+    if (prepared.status === "synced") {
+      message.success("Tài liệu đã đồng bộ với Server (không có thay đổi mới).");
+      return;
+    }
+    if (prepared.status === "ahead") {
+      message.info("Bản trên máy đang mới hơn Server — Nhấn Lưu (Ctrl+S) để đẩy lên Server.");
+      return;
+    }
+    if (prepared.status === "behind") {
+      const ins = prepared.analysis?.insertions ?? 0;
+      const del = prepared.analysis?.deletions ?? 0;
+      Modal.confirm({
+        title: "Kéo bản cập nhật mới từ Server?",
+        content: `Server có thay đổi mới (+${ins} / -${del} dòng) và máy bạn chưa có chỉnh sửa cục bộ. Xác nhận cập nhật tài liệu theo Server?`,
+        okText: "Kéo từ Server",
+        cancelText: "Để sau",
+        onOk: async () => {
+          const ok = await confirmPullFromServer(prepared.serverDoc);
+          if (ok) {
+            message.success("Đã kéo nội dung mới nhất từ Server!");
+          }
+        },
+      });
+      return;
+    }
+    if (prepared.status === "mergeable") {
+      const ins = prepared.analysis?.insertions ?? 0;
+      const del = prepared.analysis?.deletions ?? 0;
+      Modal.confirm({
+        title: "Tự động gộp thay đổi từ Server?",
+        content: `Cả máy và Server đều có thay đổi ở các dòng/block khác nhau (+${ins} / -${del} dòng, 0 xung đột). Bạn có muốn tự động gộp ngay vào tài liệu hiện tại không?`,
+        okText: "Tự động gộp",
+        cancelText: "Để sau",
+        onOk: async () => {
+          const ok = await confirmAutoMergeFromServer(
+            prepared.analysis?.autoMergedSnapshot,
+            prepared.serverDoc
+          );
+          if (ok) {
+            message.success("Đã gộp sạch thay đổi từ Server (0 xung đột)!");
+          }
+        },
+      });
+      return;
+    }
+    if (prepared.status === "conflict") {
+      publishConflictForMergePage(prepared);
+      handleOpenSyncMerge();
+    }
+  }, [
+    checkBackendSyncStatus,
+    confirmPullFromServer,
+    confirmAutoMergeFromServer,
+    publishConflictForMergePage,
+    handleOpenSyncMerge,
+  ]);
+
+  // Apply merged result immediately if DocSyncMergePage resolves this doc in another tab
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onMerged = (event: Event) => {
+      const detail = (event as CustomEvent<{ docId: number; doc: typeof doc }>).detail;
+      if (!detail || detail.docId !== docId || !detail.doc) return;
+      applyExternalSyncedDoc(detail.doc);
+      notifyLocalPushed({
+        title: detail.doc.title || "Untitled",
+        content: detail.doc.content ?? null,
+        status: detail.doc.status,
+      });
+    };
+    window.addEventListener("tomo:doc-sync-merged", onMerged);
+    return () => window.removeEventListener("tomo:doc-sync-merged", onMerged);
+  }, [docId, applyExternalSyncedDoc, notifyLocalPushed]);
+
+  const docForGitRef = useRef(doc);
+  docForGitRef.current = doc;
 
   const checkCurrentFileStatus = useCallback(
     async (
@@ -375,10 +519,11 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     ) => {
       if (!docId || !hasGit) return null;
       try {
+        const curDoc = docForGitRef.current;
         const snap = getLatestSnapshot();
         let contentData = currentContent;
         if (contentData === undefined) {
-          const rawContent = snap?.content ?? doc?.content ?? "[]";
+          const rawContent = snap?.content ?? curDoc?.content ?? "[]";
           try {
             contentData = JSON.parse(rawContent || "[]");
           } catch {
@@ -386,11 +531,11 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           }
         }
         const payload = {
-          id: doc?.id ?? docId,
-          title: currentTitle ?? snap?.title ?? doc?.title,
+          id: curDoc?.id ?? docId,
+          title: currentTitle ?? snap?.title ?? curDoc?.title,
           slug: `doc-${docId}`,
-          status: snap?.status ?? doc?.status,
-          metadata: snap?.metadata ?? doc?.metadata,
+          status: snap?.status ?? curDoc?.status,
+          metadata: snap?.metadata ?? curDoc?.metadata,
           content: contentData,
         };
         const payloadStr = JSON.stringify(payload);
@@ -422,7 +567,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
         return null;
       }
     },
-    [docId, hasGit, doc?.id, doc?.title, doc?.content, doc?.status, doc?.metadata, gitFilePath, checkFileStatus, getLatestSnapshot]
+    [docId, hasGit, gitFilePath, checkFileStatus, getLatestSnapshot]
   );
 
   const handleManualCheckGitStatus = useCallback(async () => {
@@ -1224,9 +1369,14 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           onExport={() => setExportModalOpen(true)}
           onRestoreFromServer={handleRestoreFromServer}
           isRestoringFromServer={isRestoringFromServer}
-          hasServerDiff={hasServerDiff}
-          onOpenSyncMerge={handleOpenSyncMerge}
-          onDismissServerDiff={dismissSyncConflict}
+          backendSyncStatus={backendSyncStatus}
+          backendConflictCount={syncAnalysis?.conflictCount ?? 0}
+          backendDiffInsertions={syncAnalysis?.insertions ?? 0}
+          backendDiffDeletions={syncAnalysis?.deletions ?? 0}
+          isCheckingBackendSync={isCheckingBackendSync}
+          isApplyingBackendSync={isApplyingBackendSync}
+          onBackendSyncClick={handleBackendSyncClick}
+          onCheckBackendSyncStatus={handleCheckBackendSyncStatus}
         />
       )}
 

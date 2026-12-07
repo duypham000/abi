@@ -15,12 +15,34 @@ export interface DocRevisionDto extends DocRevisionSummaryDto {
   plainText: string | null;
 }
 
+export interface DocBaseSnapshot {
+  title: string;
+  content: string | null;
+  status: DocStatus;
+}
+
+export type DocBackendSyncStatus =
+  | "idle"
+  | "checking"
+  | "local-only"
+  | "synced"
+  | "ahead"
+  | "behind"
+  | "mergeable"
+  | "conflict";
+
 export interface DocRemoteDiff {
   docId: number;
+  baseSnapshot: DocBaseSnapshot | null;
   localDoc: DocDto;
   serverDoc: DocDto;
   localRemoteHash: string;
   serverRemoteHash: string;
+  syncStatus: DocBackendSyncStatus;
+  conflictCount: number;
+  autoMergedCount: number;
+  insertions: number;
+  deletions: number;
   detectedAt: string;
 }
 

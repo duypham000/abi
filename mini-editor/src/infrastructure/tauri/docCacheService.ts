@@ -1,5 +1,5 @@
 import { parseOrHashId } from "@/core/utils/idUtils";
-import type { DocDto, DocRequest } from "@/core/interfaces/docs";
+import type { DocBaseSnapshot, DocDto, DocRequest } from "@/core/interfaces/docs";
 import type { PageResult } from "@/infrastructure/api/baseApi";
 import { getDb, isTauri, now } from "./sqliteDb";
 import { recordTombstones, hasTombstone } from "./tombstoneService";
@@ -26,6 +26,7 @@ export interface LocalDoc {
   is_dirty: number;
   content_hash?: string | null;
   synced_hash?: string | null;
+  synced_snapshot?: string | null;
 }
 
 export interface DocSyncSnapshot {
@@ -33,6 +34,7 @@ export interface DocSyncSnapshot {
   localHash: string;
   remoteHash: string;
   syncedHash: string | null;
+  syncedSnapshot: DocBaseSnapshot | null;
   hasUnsyncedRemoteChanges: boolean;
   backendUuid: string | null;
 }
@@ -41,6 +43,7 @@ export interface SaveDocLocallyOptions {
   isDirty?: boolean;
   markRemoteSynced?: boolean;
   confirmedRemoteHash?: string | null;
+  confirmedSyncedSnapshot?: DocBaseSnapshot | null;
   preserveSyncedHash?: boolean;
   updatedAt?: string | null;
   lastSynced?: string | null;
@@ -76,7 +79,8 @@ async function ensureDocSchema() {
       is_dirty    INTEGER NOT NULL DEFAULT 0,
       yjs_state   TEXT,
       series_id   INTEGER,
-      synced_hash TEXT
+      synced_hash TEXT,
+      synced_snapshot TEXT
     )
   `);
   try { await db.execute(`ALTER TABLE docs ADD COLUMN yjs_state TEXT`); } catch { /* already exists */ }
@@ -85,6 +89,7 @@ async function ensureDocSchema() {
   try { await db.execute(`ALTER TABLE docs ADD COLUMN content_hash TEXT`); } catch { /* already exists */ }
   try { await db.execute(`ALTER TABLE docs ADD COLUMN slug TEXT`); } catch { /* already exists */ }
   try { await db.execute(`ALTER TABLE docs ADD COLUMN synced_hash TEXT`); } catch { /* already exists */ }
+  try { await db.execute(`ALTER TABLE docs ADD COLUMN synced_snapshot TEXT`); } catch { /* already exists */ }
 }
 
 async function docDb() {
@@ -147,11 +152,34 @@ function computeRowSyncState(row: LocalDoc): {
   return { localHash, remoteHash, syncedHash, hasUnsyncedRemoteChanges };
 }
 
+function serializeBaseSnapshot(snap: DocBaseSnapshot): string {
+  return JSON.stringify({
+    title: snap.title || "Untitled",
+    content: snap.content ?? null,
+    status: normalizeDocStatus(snap.status),
+  });
+}
+
+function parseBaseSnapshot(raw: string | null | undefined): DocBaseSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      title: typeof parsed.title === "string" ? parsed.title : "Untitled",
+      content: typeof parsed.content === "string" ? parsed.content : null,
+      status: normalizeDocStatus(parsed.status),
+    };
+  } catch {
+    return null;
+  }
+}
+
 const DOC_SELECT_COLS =
-  "local_id, backend_id, backend_uuid, slug, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
+  "local_id, backend_id, backend_uuid, slug, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash, synced_snapshot";
 
 const DOC_SUMMARY_COLS =
-  "local_id, backend_id, backend_uuid, slug, title, NULL AS content, metadata, NULL AS plain_text, NULL AS yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash";
+  "local_id, backend_id, backend_uuid, slug, title, NULL AS content, metadata, NULL AS plain_text, NULL AS yjs_state, status, last_synced, updated_at, is_dirty, content_hash, synced_hash, NULL AS synced_snapshot";
 
 function extractNumericDocId(val: unknown): number | null {
   if (typeof val === "number" && Number.isFinite(val) && val > 0) return val;
@@ -372,11 +400,21 @@ export async function getDocSyncSnapshot(backendId: number | string): Promise<Do
   const dto = rowToDocDto(row);
   dto.localHash = sync.localHash;
   dto.syncedHash = sync.syncedHash;
+  const syncedSnapshot =
+    parseBaseSnapshot(row.synced_snapshot) ??
+    (row.backend_uuid && row.is_dirty === 0 && sync.syncedHash === sync.remoteHash
+      ? {
+          title: row.title || "Untitled",
+          content: row.content ?? null,
+          status: normalizeDocStatus(row.status),
+        }
+      : null);
   return {
     doc: dto,
     localHash: sync.localHash,
     remoteHash: sync.remoteHash,
     syncedHash: sync.syncedHash,
+    syncedSnapshot,
     hasUnsyncedRemoteChanges: sync.hasUnsyncedRemoteChanges,
     backendUuid: row.backend_uuid ?? null,
   };
@@ -771,10 +809,23 @@ export async function saveDocLocally(
 
     const existingSync = computeRowSyncState(existing);
     let nextSyncedHash = existingSync.syncedHash;
+    let nextSyncedSnapshotRaw = existing.synced_snapshot ?? null;
     if (opts.markRemoteSynced) {
       nextSyncedHash = opts.confirmedRemoteHash ?? remoteHash;
+      nextSyncedSnapshotRaw = serializeBaseSnapshot(
+        opts.confirmedSyncedSnapshot ?? {
+          title: mergedTitle,
+          content: mergedContent,
+          status: mergedStatus,
+        }
+      );
     } else if (!opts.preserveSyncedHash && typeof isDirtyOrOpts === "boolean" && !isDirtyOrOpts && resolvedUuid) {
       nextSyncedHash = remoteHash;
+      nextSyncedSnapshotRaw = serializeBaseSnapshot({
+        title: mergedTitle,
+        content: mergedContent,
+        status: mergedStatus,
+      });
     }
 
     const derivedDirty = !resolvedUuid || remoteHash !== nextSyncedHash;
@@ -793,6 +844,7 @@ export async function saveDocLocally(
          is_dirty = ?,
          content_hash = ?,
          synced_hash = ?,
+         synced_snapshot = ?,
          last_synced = CASE WHEN ? THEN ? ELSE last_synced END,
          updated_at = ?
        WHERE local_id = ?`,
@@ -808,6 +860,7 @@ export async function saveDocLocally(
         isDirtyInt,
         localHash,
         nextSyncedHash,
+        nextSyncedSnapshotRaw,
         opts.markRemoteSynced ? 1 : 0,
         resolvedLastSynced,
         resolvedUpdatedAt,
@@ -831,18 +884,23 @@ export async function saveDocLocally(
     const remoteHash = computeDocRemoteHashSync({ title, content, status });
 
     let nextSyncedHash: string | null = null;
+    let nextSyncedSnapshotRaw: string | null = null;
     if (opts.markRemoteSynced && uuid) {
       nextSyncedHash = opts.confirmedRemoteHash ?? remoteHash;
+      nextSyncedSnapshotRaw = serializeBaseSnapshot(
+        opts.confirmedSyncedSnapshot ?? { title, content, status }
+      );
     } else if (!opts.preserveSyncedHash && typeof isDirtyOrOpts === "boolean" && !isDirtyOrOpts && uuid) {
       nextSyncedHash = remoteHash;
+      nextSyncedSnapshotRaw = serializeBaseSnapshot({ title, content, status });
     }
 
     const derivedDirty = !uuid || remoteHash !== nextSyncedHash;
     const isDirtyInt = opts.isDirty === true || derivedDirty ? 1 : 0;
 
     await db.execute(
-      `INSERT INTO docs (local_id, backend_id, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, backend_uuid, slug, content_hash, synced_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO docs (local_id, backend_id, title, content, metadata, plain_text, yjs_state, status, last_synced, updated_at, is_dirty, backend_uuid, slug, content_hash, synced_hash, synced_snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         localId,
         resolvedNumId,
@@ -859,6 +917,7 @@ export async function saveDocLocally(
         slug,
         localHash,
         nextSyncedHash,
+        nextSyncedSnapshotRaw,
       ]
     );
   }
@@ -870,9 +929,9 @@ export async function clearBackendUuid(id: number | string): Promise<void> {
   const db = await docDb();
   if (!db) return;
   const row = await findLocalDocRow(db, id);
-  if (row && (row.backend_uuid || row.synced_hash)) {
+  if (row && (row.backend_uuid || row.synced_hash || row.synced_snapshot)) {
     await db.execute(
-      "UPDATE docs SET backend_uuid = NULL, synced_hash = NULL, is_dirty = 1 WHERE local_id = ?",
+      "UPDATE docs SET backend_uuid = NULL, synced_hash = NULL, synced_snapshot = NULL, is_dirty = 1 WHERE local_id = ?",
       [row.local_id]
     );
   }
@@ -881,7 +940,11 @@ export async function clearBackendUuid(id: number | string): Promise<void> {
 export async function linkRemoteDocToLocal(
   localId: number | string,
   remoteDoc: Record<string, unknown>,
-  opts?: { force?: boolean; confirmedRemoteHash?: string | null }
+  opts?: {
+    force?: boolean;
+    confirmedRemoteHash?: string | null;
+    confirmedSyncedSnapshot?: DocBaseSnapshot | null;
+  }
 ): Promise<DocDto | null> {
   const db = await docDb();
   if (!db) return null;
@@ -928,6 +991,15 @@ export async function linkRemoteDocToLocal(
       status: mergedStatus,
     });
     const nextSyncedHash = resolvedUuid ? (opts?.confirmedRemoteHash ?? remoteHash) : null;
+    const nextSyncedSnapshotRaw = resolvedUuid
+      ? serializeBaseSnapshot(
+          opts?.confirmedSyncedSnapshot ?? {
+            title: title ?? mergedTitle,
+            content: content !== undefined ? content : mergedContent,
+            status: opts?.confirmedRemoteHash ? mergedStatus : status,
+          }
+        )
+      : null;
     const nextDirty = !resolvedUuid || remoteHash !== nextSyncedHash ? 1 : 0;
 
     await db.execute(
@@ -942,7 +1014,8 @@ export async function linkRemoteDocToLocal(
          last_synced = ?,
          updated_at = ?,
          content_hash = ?,
-         synced_hash = ?
+         synced_hash = ?,
+         synced_snapshot = ?
        WHERE local_id = ?`,
       [
         localNumId,
@@ -956,6 +1029,7 @@ export async function linkRemoteDocToLocal(
         ts,
         localHash,
         nextSyncedHash,
+        nextSyncedSnapshotRaw,
         existing.local_id,
       ]
     );
@@ -981,7 +1055,8 @@ export async function linkRemoteDocToLocal(
 export async function markRemoteSynced(
   backendId: number | string,
   confirmedRemoteHash: string,
-  backendUuid?: string | null
+  backendUuid?: string | null,
+  confirmedSyncedSnapshot?: DocBaseSnapshot | null
 ): Promise<void> {
   const numId = extractNumericDocId(backendId);
   if (numId) bumpDocEpoch(numId);
@@ -995,14 +1070,24 @@ export async function markRemoteSynced(
     status: row.status,
   });
   const isDirtyInt = currentRemoteHash !== confirmedRemoteHash ? 1 : 0;
+  const nextSyncedSnapshotRaw = confirmedSyncedSnapshot
+    ? serializeBaseSnapshot(confirmedSyncedSnapshot)
+    : isDirtyInt === 0
+      ? serializeBaseSnapshot({
+          title: row.title,
+          content: row.content,
+          status: normalizeDocStatus(row.status),
+        })
+      : (row.synced_snapshot ?? null);
   await db.execute(
     `UPDATE docs SET
        synced_hash = ?,
+       synced_snapshot = ?,
        backend_uuid = COALESCE(?, backend_uuid),
        last_synced = ?,
        is_dirty = ?
      WHERE local_id = ?`,
-    [confirmedRemoteHash, backendUuid ?? null, now(), isDirtyInt, row.local_id]
+    [confirmedRemoteHash, nextSyncedSnapshotRaw, backendUuid ?? null, now(), isDirtyInt, row.local_id]
   );
 }
 
@@ -1016,9 +1101,14 @@ export async function markClean(backendId: number): Promise<void> {
       content: row.content,
       status: row.status,
     });
+    const syncedSnapshotRaw = serializeBaseSnapshot({
+      title: row.title,
+      content: row.content,
+      status: normalizeDocStatus(row.status),
+    });
     await db.execute(
-      "UPDATE docs SET is_dirty = 0, synced_hash = ?, last_synced = ? WHERE local_id = ?",
-      [remoteHash, now(), row.local_id]
+      "UPDATE docs SET is_dirty = 0, synced_hash = ?, synced_snapshot = ?, last_synced = ? WHERE local_id = ?",
+      [remoteHash, syncedSnapshotRaw, now(), row.local_id]
     );
   }
 }
