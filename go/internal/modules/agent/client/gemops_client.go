@@ -567,51 +567,18 @@ func (c *GemOpsClient) GetAgyAccountUsage(ctx context.Context, id string) (map[s
 	return out, nil
 }
 
-func (c *GemOpsClient) CaptureAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+func (c *GemOpsClient) ReloadAgyAccounts(ctx context.Context, actor string) (map[string]interface{}, error) {
 	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodPost, "/agy/accounts/capture", actorHeaders(actor), body, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/agy/accounts/reload", actorHeaders(actor), nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *GemOpsClient) ImportAgyAccount(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+func (c *GemOpsClient) UpdateAgyAccount(ctx context.Context, id string, body map[string]interface{}, actor string) (map[string]interface{}, error) {
+	path := "/agy/accounts/" + url.PathEscape(strings.TrimSpace(id))
 	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodPost, "/agy/accounts/import", actorHeaders(actor), body, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *GemOpsClient) StartAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
-	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodPost, "/agy/accounts/login/start", actorHeaders(actor), body, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *GemOpsClient) GetAgyLoginStatus(ctx context.Context, loginID string) (map[string]interface{}, error) {
-	path := "/agy/accounts/login/" + url.PathEscape(strings.TrimSpace(loginID))
-	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *GemOpsClient) CompleteAgyLogin(ctx context.Context, body map[string]interface{}, actor string) (map[string]interface{}, error) {
-	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodPost, "/agy/accounts/login/complete", actorHeaders(actor), body, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *GemOpsClient) CancelAgyLogin(ctx context.Context, loginID, actor string) (map[string]interface{}, error) {
-	path := "/agy/accounts/login/" + url.PathEscape(strings.TrimSpace(loginID))
-	var out map[string]interface{}
-	if err := c.doJSON(ctx, http.MethodDelete, path, actorHeaders(actor), nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, path, actorHeaders(actor), body, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
