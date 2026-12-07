@@ -1,28 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Input, Modal, Popconfirm, Select, Tabs, message } from "antd";
+import { Button, Input, Modal, Popconfirm, Select, message } from "antd";
 import {
   ArrowLeftRight,
   Copy,
   Download,
-  ExternalLink,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Terminal,
   Trash2,
-  Upload,
 } from "lucide-react";
 import {
   AgyAccount,
   AgyUsageResponse,
   useActivateAgyAccountMutation,
-  useCaptureAgyAccountMutation,
-  useCompleteAgyLoginMutation,
   useDeleteAgyAccountMutation,
   useGetAgyUsageQuery,
-  useImportAgyAccountMutation,
   useLazyGetAgyAccountUsageQuery,
   useListAgyAccountsQuery,
-  useStartAgyLoginMutation,
+  useReloadAgyAccountsMutation,
+  useUpdateAgyAccountMutation,
 } from "@/infrastructure/api/agentApi";
 import "./AgyAccountsSection.scss";
 
@@ -115,12 +113,10 @@ export default function AgyAccountsSection() {
     skip: !data?.activeAccountId,
   });
   const [fetchAccountUsage] = useLazyGetAgyAccountUsageQuery();
+  const [reloadAccounts, { isLoading: isReloading }] = useReloadAgyAccountsMutation();
+  const [updateAccount, { isLoading: isUpdating }] = useUpdateAgyAccountMutation();
   const [activateAccount, { isLoading: isSwitching }] = useActivateAgyAccountMutation();
   const [deleteAccount] = useDeleteAgyAccountMutation();
-  const [captureAccount, { isLoading: isCapturing }] = useCaptureAgyAccountMutation();
-  const [importAccount, { isLoading: isImporting }] = useImportAgyAccountMutation();
-  const [startLogin, { isLoading: isStartingLogin }] = useStartAgyLoginMutation();
-  const [completeLogin, { isLoading: isCompletingLogin }] = useCompleteAgyLoginMutation();
 
   const [usageByAccount, setUsageByAccount] = useState<Record<string, AgyUsageResponse>>({});
   const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({});
@@ -130,15 +126,15 @@ export default function AgyAccountsSection() {
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [modelFilter, setModelFilter] = useState<ModelGroupFilter>("all");
 
-  // Add account modal state
+  // Add account (Admin CLI guide) modal state
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [addTab, setAddTab] = useState("oauth");
-  const [formId, setFormId] = useState("");
-  const [formLabel, setFormLabel] = useState("");
-  const [oauthLoginId, setOauthLoginId] = useState("");
-  const [oauthUrl, setOauthUrl] = useState("");
-  const [oauthCode, setOauthCode] = useState("");
-  const [importJsonText, setImportJsonText] = useState("");
+  const [guideId, setGuideId] = useState("work");
+  const [guideLabel, setGuideLabel] = useState("Work Google");
+
+  // Edit metadata modal state
+  const [editingAcc, setEditingAcc] = useState<AgyAccount | null>(null);
+  const [editLabel, setEditLabel] = useState("");
+  const [editEmail, setEditEmail] = useState("");
 
   useEffect(() => {
     if (data?.activeAccountId && activeUsage) {
@@ -183,6 +179,34 @@ export default function AgyAccountsSection() {
       return true;
     });
   }, [accounts, searchQuery, tierFilter, usageByAccount]);
+
+  const cliSnippet = useMemo(() => {
+    const safeId = (guideId || "work").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-") || "work";
+    const safeLabel = (guideLabel || safeId).replace(/"/g, '\\"');
+    return [
+      "# 1. Tạo phiên agy trắng trơn (stash tài khoản hiện tại sang nơi tạm an toàn)",
+      "sudo bash /opt/gemops/deploy/agy-account.sh new",
+      "",
+      "# 2. Đăng nhập Google trực tiếp qua bash bằng user gemops (xong gõ /quit hoặc Ctrl+D)",
+      "sudo -iu gemops agy",
+      "",
+      "# 3. Lưu profile mới và khôi phục phiên gốc từ stash",
+      `sudo bash /opt/gemops/deploy/agy-account.sh save ${safeId} --label "${safeLabel}" --activate`,
+      "",
+      "# (Nếu bỏ dở giữa chừng, hủy để khôi phục phiên cũ:)",
+      "sudo bash /opt/gemops/deploy/agy-account.sh cancel",
+    ].join("\n");
+  }, [guideId, guideLabel]);
+
+  const handleReload = async () => {
+    try {
+      await reloadAccounts().unwrap();
+      message.success("Synced profiles from disk");
+    } catch (err: unknown) {
+      const msg = (err as { data?: { message?: string } })?.data?.message || "Failed to reload accounts";
+      message.error(msg);
+    }
+  };
 
   const handleRefreshOne = async (id: string) => {
     setRefreshingIds((prev) => ({ ...prev, [id]: true }));
@@ -244,84 +268,40 @@ export default function AgyAccountsSection() {
     }
   };
 
+  const openEditModal = (acc: AgyAccount) => {
+    setEditingAcc(acc);
+    setEditLabel(acc.label || "");
+    setEditEmail(acc.email || "");
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingAcc) return;
+    const label = editLabel.trim();
+    const email = editEmail.trim();
+    if (!label && !email) {
+      message.warning("Nhập ít nhất Label hoặc Email để cập nhật.");
+      return;
+    }
+    try {
+      await updateAccount({
+        id: editingAcc.id,
+        label: label || undefined,
+        email: email || undefined,
+      }).unwrap();
+      message.success(`Updated profile "${editingAcc.id}"`);
+      setEditingAcc(null);
+    } catch (err: unknown) {
+      const msg = (err as { data?: { message?: string } })?.data?.message || "Update failed";
+      message.error(msg);
+    }
+  };
+
   const handleDelete = async (acc: AgyAccount) => {
     try {
       await deleteAccount({ id: acc.id, force: acc.active }).unwrap();
       message.success(`Deleted account ${acc.id}`);
     } catch (err: unknown) {
       const msg = (err as { data?: { message?: string } })?.data?.message || "Delete failed";
-      message.error(msg);
-    }
-  };
-
-  const handleStartOAuth = async () => {
-    try {
-      const res = await startLogin({ id: formId.trim(), label: formLabel.trim() }).unwrap();
-      setOauthLoginId(res.loginId);
-      setOauthUrl(res.authUrl || "");
-      message.info("Open the Google URL, sign in, and paste the authorization code.");
-    } catch (err: unknown) {
-      const msg = (err as { data?: { message?: string } })?.data?.message || "Failed to start Google login";
-      message.error(msg);
-    }
-  };
-
-  const handleCompleteOAuth = async () => {
-    if (!oauthLoginId || !oauthCode.trim()) return;
-    try {
-      const res = await completeLogin({
-        loginId: oauthLoginId,
-        code: oauthCode.trim(),
-        activate: true,
-      }).unwrap();
-      message.success(`Logged in as ${res.account?.email || res.accountId}`);
-      setAddModalOpen(false);
-      setOauthLoginId("");
-      setOauthUrl("");
-      setOauthCode("");
-      setFormId("");
-      setFormLabel("");
-    } catch (err: unknown) {
-      const msg = (err as { data?: { message?: string } })?.data?.message || "Failed to complete login";
-      message.error(msg);
-    }
-  };
-
-  const handleImportJson = async () => {
-    try {
-      const parsed = JSON.parse(importJsonText || "{}");
-      await importAccount({
-        id: formId.trim() || undefined,
-        label: formLabel.trim() || undefined,
-        oauthCreds: parsed,
-        activate: accounts.length === 0,
-      }).unwrap();
-      message.success("Imported OAuth account");
-      setAddModalOpen(false);
-      setImportJsonText("");
-      setFormId("");
-      setFormLabel("");
-    } catch (err: unknown) {
-      const msg = (err as { message?: string; data?: { message?: string } })?.data?.message ||
-        (err as { message?: string })?.message ||
-        "Invalid OAuth JSON";
-      message.error(msg);
-    }
-  };
-
-  const handleCaptureHost = async () => {
-    try {
-      const res = await captureAccount({
-        id: formId.trim() || undefined,
-        label: formLabel.trim() || undefined,
-        activate: true,
-      }).unwrap();
-      message.success(`Captured host account ${res.account.email || res.account.id}`);
-      setAddModalOpen(false);
-      setFormId("");
-      setFormLabel("");
-    } catch (err: unknown) {
-      const msg = (err as { data?: { message?: string } })?.data?.message || "Failed to capture host auth";
       message.error(msg);
     }
   };
@@ -342,12 +322,12 @@ export default function AgyAccountsSection() {
         <div>
           <h2>AGY Google Accounts &amp; Quota</h2>
           <p className="settings-section-desc">
-            Quản lý nhiều tài khoản Google OAuth cho <code>agy</code>, kiểm tra quota còn lại và chuyển đổi nhanh qua API.
+            Quản lý các profile tài khoản Google cho <code>agy</code> (được lưu qua <code>deploy/agy-account.sh</code>), kiểm tra quota và chuyển đổi nhanh.
           </p>
         </div>
       </div>
 
-      {/* Top Toolbar (matching reference screenshot) */}
+      {/* Top Toolbar */}
       <div className="agy-toolbar">
         <div className="agy-search-box">
           <Search size={14} />
@@ -393,13 +373,18 @@ export default function AgyAccountsSection() {
         <div className="agy-toolbar-actions">
           <Button
             icon={<Plus size={14} />}
-            onClick={() => {
-              setAddTab("oauth");
-              setAddModalOpen(true);
-            }}
-            title="Add Account"
+            onClick={() => setAddModalOpen(true)}
+            title="Add Profile via Admin CLI"
           >
-            Add
+            Add Profile
+          </Button>
+          <Button
+            icon={<RefreshCw size={14} className={isReloading ? "animate-spin" : ""} />}
+            loading={isReloading}
+            onClick={handleReload}
+            title="Reload accounts.json from disk"
+          >
+            Sync
           </Button>
           <Button
             type="primary"
@@ -407,16 +392,7 @@ export default function AgyAccountsSection() {
             loading={isRefreshingAll}
             onClick={handleRefreshAll}
           >
-            Refresh All
-          </Button>
-          <Button
-            icon={<Upload size={14} />}
-            onClick={() => {
-              setAddTab("import");
-              setAddModalOpen(true);
-            }}
-          >
-            Import
+            Refresh Quota
           </Button>
           <Button icon={<Download size={14} />} onClick={handleExportMetadata} disabled={!accounts.length}>
             Export
@@ -429,7 +405,7 @@ export default function AgyAccountsSection() {
         <table className="agy-table">
           <thead>
             <tr>
-              <th>EMAIL</th>
+              <th>EMAIL / PROFILE</th>
               <th>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span>MODEL QUOTA</span>
@@ -471,7 +447,7 @@ export default function AgyAccountsSection() {
             {!isLoading && !isError && filteredAccounts.length === 0 && (
               <tr>
                 <td colSpan={4} style={{ textAlign: "center", padding: 28, color: "var(--text-muted, #64748b)" }}>
-                  Chưa có tài khoản nào khớp bộ lọc. Nhấn <strong>Add</strong> để đăng nhập Google hoặc Import OAuth JSON.
+                  Chưa có profile nào khớp bộ lọc. Nhấn <strong>Add Profile</strong> để xem 3 lệnh thêm tài khoản trên server, sau đó bấm <strong>Sync</strong>.
                 </td>
               </tr>
             )}
@@ -510,12 +486,15 @@ export default function AgyAccountsSection() {
                           {tier.toUpperCase()}
                         </span>
                         <span className="agy-badge badge-free">{acc.id}</span>
+                        {acc.label && acc.label !== acc.id && (
+                          <span className="agy-badge badge-free">{acc.label}</span>
+                        )}
                         {credits !== undefined && (
                           <span className="agy-badge badge-warn">Credits: {credits}</span>
                         )}
-                        {acc.status === "error" && (
-                          <span className="agy-badge badge-err" title={acc.lastError}>
-                            Error
+                        {(acc.status === "error" || acc.status === "missing_auth") && (
+                          <span className="agy-badge badge-err" title={acc.lastError || acc.status}>
+                            {acc.status === "missing_auth" ? "No Auth" : "Error"}
                           </span>
                         )}
                       </div>
@@ -578,8 +557,14 @@ export default function AgyAccountsSection() {
                       >
                         Refresh
                       </Button>
+                      <Button
+                        size="small"
+                        icon={<Pencil size={13} />}
+                        title="Edit label / email"
+                        onClick={() => openEditModal(acc)}
+                      />
                       <Popconfirm
-                        title={`Delete account "${acc.id}"?`}
+                        title={`Delete profile "${acc.id}"?`}
                         okText="Delete"
                         okType="danger"
                         onConfirm={() => handleDelete(acc)}
@@ -595,106 +580,109 @@ export default function AgyAccountsSection() {
         </table>
       </div>
 
-      {/* Add Account Modal */}
+      {/* Add Profile via Admin CLI Modal */}
       <Modal
-        title="Add AGY Google Account"
+        title={
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Terminal size={16} />
+            <span>Thêm Profile AGY mới (Admin CLI qua SSH)</span>
+          </span>
+        }
         open={addModalOpen}
         onCancel={() => setAddModalOpen(false)}
-        footer={null}
-        width={560}
+        footer={[
+          <Button
+            key="copy"
+            icon={<Copy size={14} />}
+            onClick={() => {
+              void navigator.clipboard.writeText(cliSnippet);
+              message.success("Đã copy bộ lệnh Admin CLI");
+            }}
+          >
+            Copy Commands
+          </Button>,
+          <Button
+            key="sync"
+            type="primary"
+            icon={<RefreshCw size={14} />}
+            loading={isReloading}
+            onClick={async () => {
+              await handleReload();
+              setAddModalOpen(false);
+            }}
+          >
+            Sync List
+          </Button>,
+        ]}
+        width={620}
       >
+        <p style={{ marginTop: 0, fontSize: 13, color: "var(--text-muted, #64748b)" }}>
+          Đăng nhập trực tiếp trên server bằng <code>deploy/agy-account.sh</code> (stash phiên cũ → đăng nhập trắng qua bash → lưu profile). Sau khi lưu xong, bấm <strong>Sync List</strong>.
+        </p>
+
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
           <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>Account ID (slug, optional)</div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>Profile ID (slug)</div>
             <Input
               placeholder="e.g. work, personal"
-              value={formId}
-              onChange={(e) => setFormId(e.target.value)}
+              value={guideId}
+              onChange={(e) => setGuideId(e.target.value)}
             />
           </div>
           <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>Display Label (optional)</div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>Display Label</div>
             <Input
               placeholder="e.g. Work Google"
-              value={formLabel}
-              onChange={(e) => setFormLabel(e.target.value)}
+              value={guideLabel}
+              onChange={(e) => setGuideLabel(e.target.value)}
             />
           </div>
         </div>
 
-        <Tabs
-          activeKey={addTab}
-          onChange={setAddTab}
-          items={[
-            {
-              key: "oauth",
-              label: "Google OAuth Login",
-              children: (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <Button type="primary" loading={isStartingLogin} onClick={handleStartOAuth}>
-                    1. Start Google Login
-                  </Button>
-                  {oauthUrl && (
-                    <div style={{ padding: 10, borderRadius: 8, background: "rgba(37,99,235,0.06)", fontSize: 12 }}>
-                      <div style={{ marginBottom: 6, fontWeight: 600 }}>Mở link đăng nhập Google:</div>
-                      <a href={oauthUrl} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>
-                        {oauthUrl} <ExternalLink size={12} style={{ display: "inline" }} />
-                      </a>
-                    </div>
-                  )}
-                  {oauthLoginId && (
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <Input
-                        placeholder="Dán authorization code từ Google..."
-                        value={oauthCode}
-                        onChange={(e) => setOauthCode(e.target.value)}
-                      />
-                      <Button
-                        type="primary"
-                        loading={isCompletingLogin}
-                        disabled={!oauthCode.trim()}
-                        onClick={handleCompleteOAuth}
-                      >
-                        2. Complete
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ),
-            },
-            {
-              key: "import",
-              label: "Import oauth_creds.json",
-              children: (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <Input.TextArea
-                    rows={5}
-                    placeholder='{"access_token":"...","refresh_token":"...","id_token":"..."}'
-                    value={importJsonText}
-                    onChange={(e) => setImportJsonText(e.target.value)}
-                  />
-                  <Button type="primary" loading={isImporting} onClick={handleImportJson}>
-                    Import OAuth JSON
-                  </Button>
-                </div>
-              ),
-            },
-            {
-              key: "capture",
-              label: "Capture Host Auth",
-              children: (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <p style={{ margin: 0, fontSize: 13 }}>
-                    Snapshot tài khoản đang đăng nhập sẵn trong <code>~/.gemini</code> trên máy chủ chạy <code>gemops-agent</code>.
-                  </p>
-                  <Button type="primary" loading={isCapturing} onClick={handleCaptureHost}>
-                    Capture Current Host Account
-                  </Button>
-                </div>
-              ),
-            },
-          ]}
-        />
+        <pre
+          style={{
+            margin: 0,
+            padding: 12,
+            borderRadius: 8,
+            background: "rgba(15, 23, 42, 0.9)",
+            color: "#e2e8f0",
+            fontSize: 12,
+            lineHeight: 1.55,
+            overflowX: "auto",
+          }}
+        >
+          {cliSnippet}
+        </pre>
+      </Modal>
+
+      {/* Edit Profile Metadata Modal */}
+      <Modal
+        title={editingAcc ? `Edit Profile "${editingAcc.id}"` : "Edit Profile"}
+        open={Boolean(editingAcc)}
+        onCancel={() => setEditingAcc(null)}
+        onOk={handleSaveEdit}
+        confirmLoading={isUpdating}
+        okText="Save"
+        width={440}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>Display Label</div>
+            <Input
+              placeholder="e.g. Work Pro"
+              value={editLabel}
+              onChange={(e) => setEditLabel(e.target.value)}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>Email</div>
+            <Input
+              placeholder="e.g. work@company.com"
+              value={editEmail}
+              onChange={(e) => setEditEmail(e.target.value)}
+            />
+          </div>
+        </div>
       </Modal>
     </div>
   );

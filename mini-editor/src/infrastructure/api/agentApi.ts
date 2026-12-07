@@ -4,8 +4,8 @@ export interface AgyAccount {
   id: string;
   label?: string;
   email?: string;
-  status: "ready" | "pending_login" | "error" | string;
-  authSource: "oauth" | "import" | "capture" | string;
+  status: "ready" | "missing_auth" | "error" | string;
+  authSource: "bash-script" | string;
   profileDir?: string;
   hasOAuthCreds: boolean;
   tokenExpiry?: string;
@@ -52,16 +52,10 @@ export interface AgyUsageResponse {
   warnings?: string[];
 }
 
-export interface AgyLoginStatus {
-  loginId: string;
-  accountId: string;
-  status: "starting" | "awaiting_code" | "completing" | "completed" | "failed" | "cancelled" | string;
-  authUrl?: string;
-  output?: string;
-  error?: string;
-  account?: AgyAccount;
-  createdAt: string;
-  updatedAt: string;
+export interface AgyReloadResponse {
+  reloaded: boolean;
+  accounts: AgyAccount[];
+  activeAccountId: string;
 }
 
 export interface AgyActivateResponse {
@@ -84,67 +78,21 @@ export const agentApi = baseApi.injectEndpoints({
       query: (id) => `/agent/agy/accounts/${encodeURIComponent(id)}/usage`,
       providesTags: (_res, _err, id) => [{ type: "AgyUsage", id }],
     }),
-    captureAgyAccount: builder.mutation<
+    reloadAgyAccounts: builder.mutation<AgyReloadResponse, void>({
+      query: () => ({
+        url: "/agent/agy/accounts/reload",
+        method: "POST",
+      }),
+      invalidatesTags: ["AgyAccount", "AgyUsage"],
+    }),
+    updateAgyAccount: builder.mutation<
       { account: AgyAccount },
-      { id?: string; label?: string; activate?: boolean }
+      { id: string; label?: string; email?: string }
     >({
-      query: (body) => ({
-        url: "/agent/agy/accounts/capture",
-        method: "POST",
-        body,
-      }),
-      invalidatesTags: ["AgyAccount", "AgyUsage"],
-    }),
-    importAgyAccount: builder.mutation<
-      { account: AgyAccount },
-      {
-        id?: string;
-        label?: string;
-        email?: string;
-        oauthCreds: Record<string, unknown>;
-        googleAccounts?: Record<string, unknown>;
-        activate?: boolean;
-      }
-    >({
-      query: (body) => ({
-        url: "/agent/agy/accounts/import",
-        method: "POST",
-        body,
-      }),
-      invalidatesTags: ["AgyAccount", "AgyUsage"],
-    }),
-    startAgyLogin: builder.mutation<
-      AgyLoginStatus,
-      { id?: string; label?: string }
-    >({
-      query: (body) => ({
-        url: "/agent/agy/accounts/login/start",
-        method: "POST",
-        body,
-      }),
-      invalidatesTags: ["AgyAccount"],
-    }),
-    getAgyLoginStatus: builder.query<AgyLoginStatus, string>({
-      query: (loginId) => `/agent/agy/accounts/login/${encodeURIComponent(loginId)}`,
-    }),
-    completeAgyLogin: builder.mutation<
-      AgyLoginStatus,
-      { loginId: string; code: string; activate?: boolean }
-    >({
-      query: (body) => ({
-        url: "/agent/agy/accounts/login/complete",
-        method: "POST",
-        body,
-      }),
-      invalidatesTags: ["AgyAccount", "AgyUsage"],
-    }),
-    cancelAgyLogin: builder.mutation<
-      { cancelled: boolean; loginId: string },
-      string
-    >({
-      query: (loginId) => ({
-        url: `/agent/agy/accounts/login/${encodeURIComponent(loginId)}`,
-        method: "DELETE",
+      query: ({ id, label, email }) => ({
+        url: `/agent/agy/accounts/${encodeURIComponent(id)}`,
+        method: "PATCH",
+        body: { label, email },
       }),
       invalidatesTags: ["AgyAccount"],
     }),
@@ -176,12 +124,8 @@ export const {
   useListAgyAccountsQuery,
   useGetAgyUsageQuery,
   useLazyGetAgyAccountUsageQuery,
-  useCaptureAgyAccountMutation,
-  useImportAgyAccountMutation,
-  useStartAgyLoginMutation,
-  useLazyGetAgyLoginStatusQuery,
-  useCompleteAgyLoginMutation,
-  useCancelAgyLoginMutation,
+  useReloadAgyAccountsMutation,
+  useUpdateAgyAccountMutation,
   useActivateAgyAccountMutation,
   useDeleteAgyAccountMutation,
 } = agentApi;
