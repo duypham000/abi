@@ -1,4 +1,5 @@
 // src/presentation/features/git/utils/diffEngine.ts
+import { diffLines as myersDiffLines, diffWords as myersDiffWords } from "diff";
 
 export interface ParsedDiffLine {
   lineId: string;
@@ -92,65 +93,35 @@ export function diffWords(
   oldParts: { text: string; changed: boolean }[];
   newParts: { text: string; changed: boolean }[];
 } {
-  const a = tokenizeWords(oldStr);
-  const b = tokenizeWords(newStr);
-  const m = a.length;
-  const n = b.length;
-
-  if (m === 0 && n === 0) {
+  if (!oldStr && !newStr) {
     return { oldParts: [], newParts: [] };
   }
-  if (m === 0) {
-    return { oldParts: [], newParts: b.map((t) => ({ text: t, changed: true })) };
+  if (!oldStr) {
+    return { oldParts: [], newParts: [{ text: newStr, changed: true }] };
   }
-  if (n === 0) {
-    return { oldParts: a.map((t) => ({ text: t, changed: true })), newParts: [] };
-  }
-
-  // Safety check to avoid large matrix
-  if (m * n > 400000) {
-    return {
-      oldParts: [{ text: oldStr, changed: true }],
-      newParts: [{ text: newStr, changed: true }],
-    };
+  if (!newStr) {
+    return { oldParts: [{ text: oldStr, changed: true }], newParts: [] };
   }
 
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (a[i - 1] === b[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
+  const changes = myersDiffWords(oldStr, newStr);
+  const oldParts: { text: string; changed: boolean }[] = [];
+  const newParts: { text: string; changed: boolean }[] = [];
 
-  let i = m;
-  let j = n;
-  const commonA = new Set<number>();
-  const commonB = new Set<number>();
-
-  while (i > 0 && j > 0) {
-    if (a[i - 1] === b[j - 1]) {
-      commonA.add(i - 1);
-      commonB.add(j - 1);
-      i--;
-      j--;
-    } else if (dp[i - 1][j] >= dp[i][j - 1]) {
-      i--;
+  for (const part of changes) {
+    if (part.added) {
+      newParts.push({ text: part.value, changed: true });
+    } else if (part.removed) {
+      oldParts.push({ text: part.value, changed: true });
     } else {
-      j--;
+      oldParts.push({ text: part.value, changed: false });
+      newParts.push({ text: part.value, changed: false });
     }
   }
 
-  return {
-    oldParts: a.map((text, idx) => ({ text, changed: !commonA.has(idx) })),
-    newParts: b.map((text, idx) => ({ text, changed: !commonB.has(idx) })),
-  };
+  return { oldParts, newParts };
 }
 
-// ── Line-Level LCS Diff ─────────────────────────────────────────────────────
+// ── Line-Level Myers Diff ───────────────────────────────────────────────────
 
 export function diffLinesLCS(
   oldText: string,
@@ -161,115 +132,31 @@ export function diffLinesLCS(
   insertions: number;
   deletions: number;
 } {
-  const oldLines = oldText === "" ? [] : oldText.split("\n");
-  const newLines = newText === "" ? [] : newText.split("\n");
-
-  const m = oldLines.length;
-  const n = newLines.length;
-
-  let rawDiffLines: {
+  const rawDiffLines: {
     type: "add" | "del" | "context";
     oldNum?: number;
     newNum?: number;
     text: string;
   }[] = [];
 
-  // If text is huge, fallback to simple compare
-  if (m * n > 2500000) {
-    let o = 0;
-    let nw = 0;
-    while (o < m || nw < n) {
-      const oLine = o < m ? oldLines[o] : undefined;
-      const nLine = nw < n ? newLines[nw] : undefined;
-      if (oLine === nLine && oLine !== undefined) {
-        rawDiffLines.push({ type: "context", oldNum: o + 1, newNum: nw + 1, text: oLine });
-        o++;
-        nw++;
+  const lineChanges = myersDiffLines(oldText ?? "", newText ?? "");
+  let oldNum = 1;
+  let newNum = 1;
+
+  for (const part of lineChanges) {
+    // Split preserving lines without trailing empty element after final \n
+    const split = part.value.split("\n");
+    if (split.length > 0 && split[split.length - 1] === "") {
+      split.pop();
+    }
+    for (const line of split) {
+      if (part.added) {
+        rawDiffLines.push({ type: "add", newNum: newNum++, text: line });
+      } else if (part.removed) {
+        rawDiffLines.push({ type: "del", oldNum: oldNum++, text: line });
       } else {
-        if (oLine !== undefined) {
-          rawDiffLines.push({ type: "del", oldNum: o + 1, text: oLine });
-          o++;
-        }
-        if (nLine !== undefined) {
-          rawDiffLines.push({ type: "add", newNum: nw + 1, text: nLine });
-          nw++;
-        }
+        rawDiffLines.push({ type: "context", oldNum: oldNum++, newNum: newNum++, text: line });
       }
-    }
-  } else {
-    // DP LCS for lines
-    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-    for (let i = 1; i <= m; i++) {
-      for (let j = 1; j <= n; j++) {
-        if (oldLines[i - 1] === newLines[j - 1]) {
-          dp[i][j] = dp[i - 1][j - 1] + 1;
-        } else {
-          dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-        }
-      }
-    }
-
-    let i = m;
-    let j = n;
-    const matches: { oldIdx: number; newIdx: number }[] = [];
-    while (i > 0 && j > 0) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        matches.push({ oldIdx: i - 1, newIdx: j - 1 });
-        i--;
-        j--;
-      } else if (dp[i - 1][j] >= dp[i][j - 1]) {
-        i--;
-      } else {
-        j--;
-      }
-    }
-    matches.reverse();
-
-    let oldPtr = 0;
-    let newPtr = 0;
-
-    for (const match of matches) {
-      while (oldPtr < match.oldIdx) {
-        rawDiffLines.push({
-          type: "del",
-          oldNum: oldPtr + 1,
-          text: oldLines[oldPtr],
-        });
-        oldPtr++;
-      }
-      while (newPtr < match.newIdx) {
-        rawDiffLines.push({
-          type: "add",
-          newNum: newPtr + 1,
-          text: newLines[newPtr],
-        });
-        newPtr++;
-      }
-      rawDiffLines.push({
-        type: "context",
-        oldNum: match.oldIdx + 1,
-        newNum: match.newIdx + 1,
-        text: oldLines[match.oldIdx],
-      });
-      oldPtr = match.oldIdx + 1;
-      newPtr = match.newIdx + 1;
-    }
-
-    while (oldPtr < m) {
-      rawDiffLines.push({
-        type: "del",
-        oldNum: oldPtr + 1,
-        text: oldLines[oldPtr],
-      });
-      oldPtr++;
-    }
-    while (newPtr < n) {
-      rawDiffLines.push({
-        type: "add",
-        newNum: newPtr + 1,
-        text: newLines[newPtr],
-      });
-      newPtr++;
     }
   }
 

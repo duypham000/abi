@@ -142,7 +142,7 @@ function buildSnapshot(layout: NonNullable<ReturnType<typeof useGoldenLayout>["l
 
 export function useLayoutManager() {
   const ctx = useGoldenLayout();
-  const { layout, openPanel, loadPreset, resetLayout,
+  const { layout, openPanel, updatePanelTitle, loadPreset, resetLayout,
           reorderActiveTab, moveActiveToNewStack, splitPanel,
           togglePanelScroll, toggleDropOnHeader, registerDragSource } = ctx;
 
@@ -249,6 +249,7 @@ export function useLayoutManager() {
 
     // ── Panel actions ──────────────────────────────────────────────────────
     openPanel,
+    updatePanelTitle,
     closePanel,
     focusPanel,
     closeAllPanels,
@@ -278,6 +279,7 @@ export function useLayoutManager() {
   } satisfies LayoutSnapshot & {
     layout: typeof layout;
     openPanel: typeof openPanel;
+    updatePanelTitle: typeof updatePanelTitle;
     closePanel: (type?: PanelType, state?: PanelState) => void;
     focusPanel: (type: PanelType, state?: PanelState) => void;
     closeAllPanels: () => void;

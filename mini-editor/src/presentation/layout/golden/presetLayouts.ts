@@ -10,8 +10,7 @@ export const defaultGoldenLayoutConfig: LayoutConfig = {
         width: 25,
         content: [
           { type: "component", componentType: PANEL_TYPES.DASHBOARD, title: "Dashboard" },
-          { type: "component", componentType: PANEL_TYPES.DOCS_LIST, title: "Docs" },
-          { type: "component", componentType: PANEL_TYPES.CANVAS_LIST, title: "Canvas" },
+          { type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" },
         ],
       },
       {
@@ -22,7 +21,7 @@ export const defaultGoldenLayoutConfig: LayoutConfig = {
             type: "stack",
             height: 60,
             content: [
-              { type: "component", componentType: PANEL_TYPES.DOCS_LIST, title: "Docs" },
+              { type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" },
             ],
           },
           {
@@ -43,9 +42,8 @@ export const rowDemoLayout: LayoutConfig = {
   root: {
     type: "row",
     content: [
-      { type: "stack", width: 33, content: [{ type: "component", componentType: PANEL_TYPES.DASHBOARD,   title: "Dashboard" }] },
-      { type: "stack", width: 33, content: [{ type: "component", componentType: PANEL_TYPES.DOCS_LIST,   title: "Docs" }] },
-      { type: "stack", width: 34, content: [{ type: "component", componentType: PANEL_TYPES.CANVAS_LIST, title: "Canvas" }] },
+      { type: "stack", width: 50, content: [{ type: "component", componentType: PANEL_TYPES.DASHBOARD,  title: "Dashboard" }] },
+      { type: "stack", width: 50, content: [{ type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" }] },
     ],
   },
 };
@@ -54,9 +52,9 @@ export const columnDemoLayout: LayoutConfig = {
   root: {
     type: "column",
     content: [
-      { type: "stack", height: 33, content: [{ type: "component", componentType: PANEL_TYPES.DASHBOARD,   title: "Dashboard" }] },
-      { type: "stack", height: 33, content: [{ type: "component", componentType: PANEL_TYPES.DOCS_LIST,   title: "Docs" }] },
-      { type: "stack", height: 34, content: [{ type: "component", componentType: PANEL_TYPES.TRANSLATE,   title: "Translate" }] },
+      { type: "stack", height: 33, content: [{ type: "component", componentType: PANEL_TYPES.DASHBOARD,  title: "Dashboard" }] },
+      { type: "stack", height: 33, content: [{ type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" }] },
+      { type: "stack", height: 34, content: [{ type: "component", componentType: PANEL_TYPES.TRANSLATE,  title: "Translate" }] },
     ],
   },
 };
@@ -65,11 +63,10 @@ export const stackDemoLayout: LayoutConfig = {
   root: {
     type: "stack",
     content: [
-      { type: "component", componentType: PANEL_TYPES.DASHBOARD,   title: "Dashboard" },
-      { type: "component", componentType: PANEL_TYPES.DOCS_LIST,   title: "Docs" },
-      { type: "component", componentType: PANEL_TYPES.CANVAS_LIST, title: "Canvas" },
-      { type: "component", componentType: PANEL_TYPES.TRANSLATE,   title: "Translate" },
-      { type: "component", componentType: PANEL_TYPES.SETTINGS,    title: "Settings" },
+      { type: "component", componentType: PANEL_TYPES.DASHBOARD,  title: "Dashboard" },
+      { type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" },
+      { type: "component", componentType: PANEL_TYPES.TRANSLATE,  title: "Translate" },
+      { type: "component", componentType: PANEL_TYPES.SETTINGS,   title: "Settings" },
     ],
   },
 };
@@ -90,7 +87,7 @@ export const goldenSpiralLayout: LayoutConfig = {
           {
             type: "stack",
             height: 50,
-            content: [{ type: "component", componentType: PANEL_TYPES.DOCS_LIST, title: "Docs" }],
+            content: [{ type: "component", componentType: PANEL_TYPES.FILES_LIST, title: "Files" }],
           },
           {
             type: "row",
@@ -143,6 +140,29 @@ export const nestedStacksLayout: LayoutConfig = {
         content: [
           { type: "component", componentType: PANEL_TYPES.CANVAS_LIST, title: "Canvas" },
           { type: "component", componentType: PANEL_TYPES.TRANSLATE,   title: "Translate" },
+        ],
+      },
+    ],
+  },
+};
+
+export const agentWorkspaceLayout: LayoutConfig = {
+  root: {
+    type: "row",
+    content: [
+      {
+        type: "stack",
+        width: 60,
+        content: [
+          { type: "component", componentType: PANEL_TYPES.DOCS_LIST, title: "Docs" },
+          { type: "component", componentType: PANEL_TYPES.DASHBOARD, title: "Dashboard" },
+        ],
+      },
+      {
+        type: "stack",
+        width: 40,
+        content: [
+          { type: "component", componentType: PANEL_TYPES.AGENT, title: "Agent" },
         ],
       },
     ],

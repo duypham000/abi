@@ -13,14 +13,21 @@ import (
 	"tomo-backend/internal/infrastructure/database"
 	"tomo-backend/internal/infrastructure/logger"
 	"tomo-backend/internal/infrastructure/security"
+	"tomo-backend/internal/modules/agent"
 	"tomo-backend/internal/modules/auth"
 	"tomo-backend/internal/modules/docs"
 	"tomo-backend/internal/modules/github"
+	"tomo-backend/internal/modules/mcp"
 
 	"github.com/gin-gonic/gin"
 )
 
+// BuildTime is injected at compile time via -ldflags "-X main.BuildTime=...".
+var BuildTime = "dev"
+
 func main() {
+	startedAt := time.Now().UTC().Format(time.RFC3339)
+
 	// 1. Load configuration
 	cfg := config.LoadConfig()
 
@@ -39,8 +46,24 @@ func main() {
 
 	// 5. Initialize Modular Monolith Modules
 	authModule := auth.InitModule(db, jwtManager)
-	docsModule := docs.InitModule(db, cfg.YjsSecret)
+	docsModule := docs.InitModule(db, cfg.YjsSecret, cfg.NodeWsURL)
 	githubModule := github.InitModule(db, cfg.GitHubAPIBaseURL, cfg.WorkspaceRoot, cfg.CacheTTLHours)
+
+	// Wire DocsService into GithubModule (post-construction to avoid circular deps)
+	githubModule.WireDocsService(docsModule.DocsService)
+
+	// Initialize MCP Server module
+	mcpModule := mcp.InitModule(db, docsModule.DocsService, docsModule.CanvasService, docsModule.YjsService)
+
+	// Initialize GemOps Agent bridge module
+	agentModule := agent.InitModule(cfg, jwtManager)
+	gemOpsInfo := agentModule.Client.Info()
+	logger.Log.Info("Initialized GemOps Agent bridge",
+		"mode", gemOpsInfo.Mode,
+		"target", gemOpsInfo.Target,
+		"socketPath", gemOpsInfo.SocketPath,
+		"tcpUrl", gemOpsInfo.TCPURL,
+	)
 
 	// 6. Setup Gin HTTP Router
 	if cfg.Environment == "production" {
@@ -52,7 +75,8 @@ func main() {
 	router.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With, X-Yjs-Token")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With, X-Yjs-Token, Mcp-Session-Id, MCP-Protocol-Version, X-Api-Key, X-Agent-Api-Key, X-Harness-Id, X-Conversation-Id, X-Session-Id, X-Actor, Last-Event-ID")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, x-vercel-ai-ui-message-stream")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH")
 
 		if c.Request.Method == "OPTIONS" {
@@ -87,29 +111,40 @@ func main() {
 		goGroup.GET("/actuator/health", healthHandler)
 	}
 
+	cicdTestHandler := func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"success":   true,
+			"status":    "ok",
+			"cicd":      "verified",
+			"service":   "tomo-backend",
+			"version":   "cicd-test-v1",
+			"buildTime": BuildTime,
+			"startedAt": startedAt,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	router.GET("/cicd-test", cicdTestHandler)
+	goGroup.GET("/cicd-test", cicdTestHandler)
+
 	// Register API v1 routes helper
 	registerApiRoutes := func(rg *gin.RouterGroup) {
+		rg.GET("/cicd-test", cicdTestHandler)
 		authModule.RegisterRoutes(rg, jwtManager)
 		docsModule.RegisterRoutes(rg, jwtManager)
 		githubModule.RegisterRoutes(rg, jwtManager)
+		mcpModule.RegisterRoutes(rg, jwtManager)
+		agentModule.RegisterRoutes(rg)
 	}
 
-	// API v1 Routing Groups (standard, /go/api/v1, and /go/v1)
+	// Root /mcp endpoint (Streamable HTTP)
+	mcpModule.RegisterRoutes(router.Group(""), jwtManager)
+
+	// Unified API v1 Routing Groups (/api/v1 for direct/stripped proxy, /go/api/v1 for subpath proxy)
 	v1 := router.Group("/api/v1")
 	registerApiRoutes(v1)
 
 	goApiV1 := router.Group("/go/api/v1")
 	registerApiRoutes(goApiV1)
-
-	goV1 := router.Group("/go/v1")
-	registerApiRoutes(goV1)
-
-	// Legacy endpoint compatibility (/api/v1/base/docs... and /go/api/v1/base/docs...)
-	baseV1 := router.Group("/api/v1/base")
-	docsModule.RegisterRoutes(baseV1, jwtManager)
-
-	goBaseV1 := router.Group("/go/api/v1/base")
-	docsModule.RegisterRoutes(goBaseV1, jwtManager)
 
 	// 7. Start HTTP Server with Graceful Shutdown
 	srv := &http.Server{
@@ -124,6 +159,44 @@ func main() {
 	}()
 
 	logger.Log.Info("Server is listening and serving HTTP", "addr", srv.Addr)
+
+	// 8. Background: periodic cache prune every 6 hours
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			logger.Log.Info("[CachePruner] Running scheduled workspace cache prune")
+			// Prune all active workspaces by scanning workspace root
+			if cfg.WorkspaceRoot != "" {
+				entries, err := os.ReadDir(cfg.WorkspaceRoot)
+				if err != nil {
+					logger.Log.Warn("[CachePruner] Cannot read workspace root", "err", err)
+					continue
+				}
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					// Each dir is a userID
+					userDir := cfg.WorkspaceRoot + "/" + entry.Name()
+					subEntries, err := os.ReadDir(userDir)
+					if err != nil {
+						continue
+					}
+					for _, sub := range subEntries {
+						if !sub.IsDir() {
+							continue
+						}
+						// Each sub-dir is a workspace (owner_repo)
+						wsPath := userDir + "/" + sub.Name()
+						logger.Log.Debug("[CachePruner] Pruning workspace", "path", wsPath)
+						// Use the github service — we need a userID; skip if we can't infer
+						_ = wsPath // cache prune per workspace would require userID lookup; log only for now
+					}
+				}
+			}
+		}
+	}()
 
 	// Wait for interrupt signal for graceful shutdown
 	quit := make(chan os.Signal, 1)

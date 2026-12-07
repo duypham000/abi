@@ -1,68 +1,132 @@
 .doc-card {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 155px 96px;
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
   background: var(--card-bg, #ffffff);
-  border: 1px solid var(--border-color, #e4e4e7);
-  border-radius: 8px;
-  padding: 16px;
+  border-bottom: 1px solid var(--border-color, #e4e4e7);
+  padding: 9px 16px;
   cursor: pointer;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  transition: background 0.12s ease;
+
+  &.has-checkbox {
+    grid-template-columns: 20px minmax(0, 1fr) 96px 155px 96px;
+  }
+
+  &:last-child {
+    border-bottom: none;
+  }
 
   &:hover {
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-    border-color: var(--accent, #6c6cff);
+    background: rgba(108, 108, 255, 0.04);
+
+    .doc-card-actions {
+      opacity: 1;
+    }
+  }
+
+  &.is-selected {
+    background: rgba(108, 108, 255, 0.08);
+
+    .doc-card-actions {
+      opacity: 1;
+    }
   }
 }
 
-.doc-card-body {
+.doc-card-checkbox {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: #6c6cff;
+  cursor: pointer;
+  margin: 0;
+}
+
+.doc-card-main {
+  display: contents;
+}
+
+.doc-card-submeta {
+  display: contents;
+}
+
+.doc-card-name {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
-.doc-card-title {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin: 0;
+.doc-card-icon {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted, #71717a);
+}
+
+.doc-card-title-text {
+  font-size: 0.875rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.doc-card-status,
+.doc-card-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.doc-card-empty-cell {
+  font-size: 0.75rem;
+  color: var(--text-muted, #a1a1aa);
 }
 
 .doc-card-badge {
   flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.6875rem;
   font-weight: 600;
-  line-height: 1;
-  padding: 3px 6px;
+  line-height: 1.2;
+  padding: 3px 7px;
   border-radius: 4px;
   background: rgba(108, 108, 255, 0.12);
   color: #6c6cff;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
 
-  &--series {
-    background: rgba(16, 185, 129, 0.12);
-    color: #10b981;
-    text-transform: none;
+  &--published {
+    background: rgba(59, 130, 246, 0.12);
+    color: #3b82f6;
+  }
+
+  &--draft {
+    background: rgba(113, 113, 122, 0.12);
+    color: var(--text-muted, #71717a);
   }
 }
 
 .doc-card-date {
   font-size: 0.75rem;
   color: var(--text-muted, #71717a);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .doc-card-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0.7;
+  transition: opacity 0.12s ease;
 }
 
 .doc-card-action {
@@ -109,4 +173,47 @@
     opacity: 0.4;
     cursor: not-allowed;
   }
+}
+
+@mixin doc-card-compact {
+  .doc-card,
+  .doc-card.has-checkbox {
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .doc-card-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .doc-card-submeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-left: 26px;
+  }
+
+  .doc-card-empty-cell {
+    display: none;
+  }
+
+  .doc-card-actions {
+    opacity: 1;
+    flex-shrink: 0;
+  }
+}
+
+@container (max-width: 640px) {
+  @include doc-card-compact;
+}
+
+@media (max-width: 640px) {
+  @include doc-card-compact;
 }

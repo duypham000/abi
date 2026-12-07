@@ -16,9 +16,13 @@ import {
   UserIcon,
   KeyboardIcon,
   InfoIcon,
+  SparklesIcon,
+  MessageSquarePlusIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import type { AppDispatch } from "@/presentation/store";
 import { toggleSidebar, togglePanel } from "@/presentation/store/appSlice";
+import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 import {
   PANEL_TYPES,
   PANEL_TITLES,
@@ -49,6 +53,8 @@ const FEATURE_PANELS: { type: PanelType; icon: ReactNode }[] = [
   { type: PANEL_TYPES.DASHBOARD,   icon: <LayoutDashboardIcon size={ICON} /> },
   { type: PANEL_TYPES.DOCS_LIST,   icon: <FileTextIcon size={ICON} /> },
   { type: PANEL_TYPES.CANVAS_LIST, icon: <FrameIcon size={ICON} /> },
+  { type: PANEL_TYPES.AGENT,       icon: <SparklesIcon size={ICON} /> },
+  { type: PANEL_TYPES.WORKFLOW,    icon: <WorkflowIcon size={ICON} /> },
   { type: PANEL_TYPES.TRANSLATE,   icon: <Languages size={ICON} /> },
   { type: PANEL_TYPES.SEARCH,      icon: <SearchIcon size={ICON} /> },
   { type: PANEL_TYPES.SETTINGS,    icon: <SettingsIcon size={ICON} /> },
@@ -63,11 +69,51 @@ const SETTINGS_SECTIONS: { section: string; label: string; icon: ReactNode }[] =
 
 async function createNewDoc(ctx: CommandContext) {
   try {
-    const { createDocInSqlite } = await import("@/infrastructure/tauri/docCacheService");
-    const doc = await createDocInSqlite({ title: "Untitled", content: null, metadata: null, lastSync: null, status: 0 });
-    ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Document" });
+    const { docsApi } = await import("@/infrastructure/api/docsApi");
+    const { addRecent } = await import("@/presentation/features/docs/utils/recentDocs");
+    const doc = await ctx
+      .dispatch(
+        docsApi.endpoints.createDoc.initiate({
+          title: "Untitled",
+          content: null,
+          metadata: null,
+          lastSync: null,
+          status: 0,
+        })
+      )
+      .unwrap();
+    if (doc?.id) {
+      addRecent({ id: doc.id, title: doc.title || "Untitled" });
+      ctx.openPanel(PANEL_TYPES.DOC_EDITOR, { id: doc.id }, { title: doc.title || "Untitled", singleton: true });
+    }
   } catch (err) {
     console.error("[Command Palette New Doc] failed:", err);
+  }
+}
+
+async function createNewCanvas(ctx: CommandContext) {
+  try {
+    const { store } = await import("@/presentation/store");
+    const { canvasApi } = await import("@/infrastructure/api/canvasApi");
+    const { EMPTY_SCENE } = await import("@/presentation/features/canvas/hooks/useCanvasEditor");
+    const canvas = await store
+      .dispatch(
+        canvasApi.endpoints.createCanvas.initiate({
+          title: "Untitled Canvas",
+          scene: JSON.stringify(EMPTY_SCENE),
+          metadata: null,
+          lastSync: null,
+          status: 1,
+        })
+      )
+      .unwrap();
+    ctx.openPanel(
+      PANEL_TYPES.CANVAS_EDITOR,
+      { id: canvas.id },
+      { title: canvas.title || "Untitled Canvas", singleton: true }
+    );
+  } catch (err) {
+    console.error("[Command Palette New Canvas] failed:", err);
   }
 }
 
@@ -88,6 +134,14 @@ export const COMMANDS: Command[] = [
     keywords: "create document add",
     icon: <FilePlusIcon size={ICON} />,
     run: createNewDoc,
+  },
+  {
+    id: "canvas:new",
+    title: "New Canvas",
+    category: "Create",
+    keywords: "create canvas whiteboard draw add",
+    icon: <FrameIcon size={ICON} />,
+    run: createNewCanvas,
   },
 
   ...SETTINGS_SECTIONS.map(({ section, label, icon }) => ({
@@ -139,5 +193,26 @@ export const COMMANDS: Command[] = [
     keywords: "show hide bottom terminal",
     icon: <PanelBottomIcon size={ICON} />,
     run: (ctx) => ctx.dispatch(togglePanel()),
+  },
+  {
+    id: "agent:toggle-dock",
+    title: "Toggle AI Agent Dock",
+    category: "Agent",
+    keywords: "ai assistant chat copilot dock",
+    icon: <SparklesIcon size={ICON} />,
+    run: () => useAgentStore.getState().toggleDock(),
+  },
+  {
+    id: "agent:new-session",
+    title: "New AI Agent Chat",
+    category: "Agent",
+    keywords: "ai new session chat prompt",
+    icon: <MessageSquarePlusIcon size={ICON} />,
+    run: () => {
+      const store = useAgentStore.getState();
+      store.createSession();
+      store.setDockOpen(true);
+      store.setActiveViewTab("chat");
+    },
   },
 ];

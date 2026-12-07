@@ -9,8 +9,9 @@ import {
   FormOutlined,
   SaveOutlined,
   CloudUploadOutlined,
+  CloudDownloadOutlined,
 } from "@ant-design/icons";
-import { Button, Tooltip, message } from "antd";
+import { Button, Input, Modal, Tooltip, message, Empty } from "antd";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import { nanoid } from "nanoid";
@@ -19,6 +20,7 @@ import { AppBar } from "@/presentation/components/AppBar";
 import { Loading } from "@/presentation/components/ui/Loading/Loading";
 import Sidebar from "@/presentation/features/dashboard/components/Sidebar";
 import { useCreateNoteMutation } from "@/infrastructure/api/notesApi";
+import { useRestoreCanvasesFromServerMutation } from "@/infrastructure/api/canvasApi";
 import { useTouchDevice } from "@/presentation/hooks/useTouchDevice";
 import {
   useSaveGitFileMutation,
@@ -31,10 +33,20 @@ import {
 import type { CanvasScene } from "@/core/interfaces/canvas";
 import { useCanvasEditor, sanitizeAppState } from "../../hooks/useCanvasEditor";
 import { useCanvasUiStore } from "../../store/canvasUiStore";
+import { useCanvasYjsCollaboration } from "../../hooks/useCanvasYjsCollaboration";
 import { EmbeddedDocFrame } from "./components/EmbeddedDocFrame";
 import { EmbeddedNoteFrame } from "./components/EmbeddedNoteFrame";
 import { DocsSidebarPanel, DOC_DRAG_TYPE } from "./components/DocsSidebarPanel";
 import { ShapeActionToolbar } from "./components/ShapeActionToolbar";
+import {
+  AGENT_BACKEND_SYNCED_EVENT,
+  type AgentBackendSyncedDetail,
+} from "@/infrastructure/agent/workspace/miniEditorWorkspaceBridge";
+import {
+  AGENT_DEEPLINK_NAVIGATE_EVENT,
+  consumePendingDeeplink,
+  type AgentDeeplinkTarget,
+} from "@/infrastructure/agent/workspace/agentDeeplink";
 import "./CanvasEditorPage.scss";
 
 const TOMO_DOC_PREFIX = "tomo://doc/";
@@ -50,21 +62,59 @@ interface CanvasEditorPageProps {
 
 export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEditorPageProps) {
   const params = useParams<{ id: string }>();
-  const rawId = canvasIdProp ?? (params.id ? Number(params.id) : 1);
-  const canvasId = isNaN(rawId) ? 1 : rawId;
+  const rawId = canvasIdProp ?? (params.id ? Number(params.id) : 0);
+  const canvasId = isNaN(rawId) ? 0 : rawId;
   const navigate = useNavigate();
-  const { openPanel } = useGoldenLayout();
+  const { openPanel, updatePanelTitle } = useGoldenLayout();
   const { theme } = useSelector((state: RootState) => state.app);
 
   const {
     canvas,
     isLoading,
+    isFetching,
+    notFound,
     saveStatus,
     initialScene,
     handleSceneChange,
+    handleTitleChange: baseHandleTitleChange,
     triggerSave,
     getLatestScene,
+    createNewCanvas,
   } = useCanvasEditor(canvasId);
+
+  const initialFetchDoneRef = useRef<{ canvasId: number; done: boolean }>({ canvasId, done: false });
+  if (initialFetchDoneRef.current.canvasId !== canvasId) {
+    initialFetchDoneRef.current = { canvasId, done: false };
+  }
+  if (canvas && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
+  const [localTitle, setLocalTitle] = useState(canvas?.title || "Untitled Canvas");
+  const isTitleFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isTitleFocusedRef.current && canvas?.title !== undefined) {
+      setLocalTitle(canvas.title || "Untitled Canvas");
+    }
+  }, [canvas?.id, canvas?.title]);
+
+  useEffect(() => {
+    if (panelMode && canvasId > 0 && canvas?.title !== undefined) {
+      updatePanelTitle(PANEL_TYPES.CANVAS_EDITOR, { id: canvasId }, canvas.title || "Untitled Canvas");
+    }
+  }, [panelMode, canvasId, canvas?.title, updatePanelTitle]);
+
+  const handleTitleChange = useCallback(
+    (nextTitle: string) => {
+      setLocalTitle(nextTitle);
+      baseHandleTitleChange(nextTitle);
+      if (panelMode && canvasId > 0) {
+        updatePanelTitle(PANEL_TYPES.CANVAS_EDITOR, { id: canvasId }, nextTitle || "Untitled Canvas");
+      }
+    },
+    [baseHandleTitleChange, panelMode, canvasId, updatePanelTitle]
+  );
   const isTouch = useTouchDevice();
   const [canvasMode, setCanvasMode] = useState<"navigate" | "edit">(isTouch ? "navigate" : "edit");
 
@@ -72,14 +122,121 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     setCanvasMode(isTouch ? "navigate" : "edit");
   }, [isTouch]);
 
+  const excalidrawAPIRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const [api, setApiState] = useState<ExcalidrawImperativeAPI | null>(null);
   const setExcalidrawAPIStore = useCanvasUiStore((s) => s.setExcalidrawAPI);
-  const [excalidrawAPIState, _setExcalidrawAPIState] = useState<ExcalidrawImperativeAPI | null>(null);
-  const api = excalidrawAPIState;
+
+  useEffect(() => {
+    excalidrawAPIRef.current = null;
+    setApiState(null);
+    setExcalidrawAPIStore(null);
+  }, [canvasId, setExcalidrawAPIStore]);
+
+  const navigateToCanvasDeeplinkTarget = useCallback((target: AgentDeeplinkTarget) => {
+    const activeApi = excalidrawAPIRef.current;
+    if (!activeApi) return;
+
+    const elements = activeApi.getSceneElements().filter((el: any) => !el.isDeleted);
+    let matched: any[] = [];
+
+    if (target.elementIds && target.elementIds.length > 0) {
+      const idSet = new Set(target.elementIds);
+      matched = elements.filter((el: any) => idSet.has(el.id));
+    }
+
+    if (matched.length === 0 && target.label) {
+      const needle = target.label.trim().toLowerCase();
+      if (needle) {
+        matched = elements.filter((el: any) => {
+          const txt = typeof el.text === "string" ? el.text : typeof el.originalText === "string" ? el.originalText : "";
+          return txt.toLowerCase().includes(needle);
+        });
+      }
+    }
+
+    if (matched.length > 0) {
+      // Include parent container shapes if a bound text element matched
+      const expanded = new Map<string, any>();
+      for (const el of matched) {
+        expanded.set(el.id, el);
+        if (el.containerId) {
+          const parent = elements.find((p: any) => p.id === el.containerId);
+          if (parent) expanded.set(parent.id, parent);
+        }
+      }
+      const finalMatched = Array.from(expanded.values());
+      const selectedElementIds: Record<string, true> = {};
+      for (const el of finalMatched) {
+        selectedElementIds[el.id] = true;
+      }
+      activeApi.updateScene({ appState: { selectedElementIds } as any });
+      try {
+        activeApi.scrollToContent(finalMatched as any, {
+          fitToViewport: true,
+          viewportZoomFactor: finalMatched.length === 1 ? 0.55 : 0.78,
+          animate: true,
+        });
+      } catch {
+        // Fallback manual centering
+        const first = finalMatched[0];
+        const appState = activeApi.getAppState() as any;
+        const zoom = appState?.zoom?.value ?? 1;
+        const cx = (first.x ?? 0) + (first.width ?? 0) / 2;
+        const cy = (first.y ?? 0) + (first.height ?? 0) / 2;
+        activeApi.updateScene({
+          appState: {
+            scrollX: (appState?.width ?? 800) / (2 * zoom) - cx,
+            scrollY: (appState?.height ?? 600) / (2 * zoom) - cy,
+            selectedElementIds,
+          } as any,
+        });
+      }
+      return;
+    }
+
+    if (typeof target.x === "number" && typeof target.y === "number") {
+      const appState = activeApi.getAppState() as any;
+      const nextZoom =
+        typeof target.zoom === "number" && target.zoom > 0
+          ? Math.min(4, Math.max(0.1, target.zoom))
+          : (appState?.zoom?.value ?? 1);
+      const cx = target.x + (target.width ?? 0) / 2;
+      const cy = target.y + (target.height ?? 0) / 2;
+      const vw = appState?.width ?? 800;
+      const vh = appState?.height ?? 600;
+
+      const hit = elements.find((el: any) => {
+        const x1 = Math.min(el.x ?? 0, (el.x ?? 0) + (el.width ?? 0));
+        const x2 = Math.max(el.x ?? 0, (el.x ?? 0) + (el.width ?? 0));
+        const y1 = Math.min(el.y ?? 0, (el.y ?? 0) + (el.height ?? 0));
+        const y2 = Math.max(el.y ?? 0, (el.y ?? 0) + (el.height ?? 0));
+        return cx >= x1 && cx <= x2 && cy >= y1 && cy <= y2;
+      });
+
+      activeApi.updateScene({
+        appState: {
+          scrollX: vw / (2 * nextZoom) - cx,
+          scrollY: vh / (2 * nextZoom) - cy,
+          zoom: { value: nextZoom },
+          ...(hit ? { selectedElementIds: { [hit.id]: true } } : {}),
+        } as any,
+      });
+    }
+  }, []);
+
+  const authUser = useSelector((state: RootState) => state.auth.user);
+  const { collaboration } = useCanvasYjsCollaboration(
+    canvasId,
+    authUser,
+    api,
+    initialScene
+  );
 
   const { data: user } = useGetGithubUserQuery();
   const [saveGitFile, { isLoading: isSavingGit }] = useSaveGitFileMutation();
   const [checkFileStatus] = useCheckFileStatusMutation();
   const [pullRepo] = usePullRepoMutation();
+  const [restoreCanvasesFromServer, { isLoading: isRestoringCanvas }] = useRestoreCanvasesFromServerMutation();
 
   const [gitFileStatus, setGitFileStatus] = useState<"clean" | "modified" | "untracked" | "conflict" | "behind">("clean");
   const [hasGitChanges, setHasGitChanges] = useState(false);
@@ -103,10 +260,11 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   }, [manifest, fileHistory, canvasId, gitFilePath, gitFileStatus]);
 
   const getCurrentScene = useCallback((): CanvasScene => {
-    if (api) {
-      const elements = api.getSceneElements();
-      const appState = api.getAppState() as Record<string, unknown>;
-      const files = api.getFiles() as Record<string, unknown>;
+    const activeApi = excalidrawAPIRef.current;
+    if (activeApi) {
+      const elements = activeApi.getSceneElements();
+      const appState = activeApi.getAppState() as Record<string, unknown>;
+      const files = activeApi.getFiles() as Record<string, unknown>;
       return {
         elements,
         appState: sanitizeAppState(appState),
@@ -114,7 +272,7 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
       };
     }
     return getLatestScene();
-  }, [api, getLatestScene]);
+  }, [getLatestScene]);
 
   const checkCurrentFileStatus = useCallback(
     async (currentScene?: CanvasScene, currentTitle?: string) => {
@@ -158,6 +316,114 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     const currentScene = getCurrentScene();
     await triggerSave(currentScene);
   }, [getCurrentScene, triggerSave]);
+
+  const handleRestoreFromServer = useCallback(() => {
+    Modal.confirm({
+      title: "Khôi phục canvas từ Server?",
+      content: "Nội dung canvas trên máy sẽ được ghi đè bằng bản lưu trên Server.",
+      okText: "Khôi phục",
+      cancelText: "Huỷ",
+      onOk: async () => {
+        try {
+          const res = await restoreCanvasesFromServer({ ids: [canvasId] }).unwrap();
+          if (res.restored.length > 0 && res.restored[0].scene) {
+            const parsedScene = JSON.parse(res.restored[0].scene) as CanvasScene;
+            const activeApi = excalidrawAPIRef.current;
+            if (activeApi) {
+              activeApi.updateScene({
+                elements: (parsedScene.elements ?? []) as any,
+                appState: sanitizeAppState(parsedScene.appState) as any,
+              });
+              if (parsedScene.files && Object.keys(parsedScene.files).length > 0) {
+                activeApi.addFiles(Object.values(parsedScene.files) as any);
+              }
+            }
+            message.success("Đã khôi phục canvas từ Server!");
+          } else {
+            message.warning("Không tìm thấy bản lưu của canvas này trên Server.");
+          }
+        } catch (err: any) {
+          message.error(err?.data?.message || "Khôi phục canvas từ Server thất bại");
+        }
+      },
+    });
+  }, [canvasId, restoreCanvasesFromServer]);
+
+  useEffect(() => {
+    if (effectivelyLoading || !api || !canvasId) return;
+    const pending = consumePendingDeeplink("canvas", canvasId, [
+      canvas?.backendUuid,
+      canvas?.slug,
+    ]);
+    if (pending) {
+      const t = window.setTimeout(() => navigateToCanvasDeeplinkTarget(pending), 150);
+      return () => window.clearTimeout(t);
+    }
+  }, [effectivelyLoading, api, canvasId, canvas?.backendUuid, canvas?.slug, navigateToCanvasDeeplinkTarget]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDeeplink = (event: Event) => {
+      const target = (event as CustomEvent<AgentDeeplinkTarget>).detail;
+      if (!target || target.kind !== "canvas") return;
+      const matchesCanvas =
+        target.resolvedId === canvasId ||
+        target.rawRef === String(canvasId) ||
+        target.rawRef === `canvas-${canvasId}` ||
+        (canvas?.backendUuid && target.rawRef === canvas.backendUuid) ||
+        (canvas?.slug && target.rawRef === canvas.slug);
+      if (!matchesCanvas) return;
+
+      consumePendingDeeplink("canvas", canvasId, [canvas?.backendUuid, canvas?.slug]);
+      window.setTimeout(() => navigateToCanvasDeeplinkTarget(target), 80);
+    };
+    window.addEventListener(AGENT_DEEPLINK_NAVIGATE_EVENT, onDeeplink);
+    return () => {
+      window.removeEventListener(AGENT_DEEPLINK_NAVIGATE_EVENT, onDeeplink);
+    };
+  }, [canvasId, canvas?.backendUuid, canvas?.slug, navigateToCanvasDeeplinkTarget]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onBackendSynced = (event: Event) => {
+      const detail = (event as CustomEvent<AgentBackendSyncedDetail>).detail;
+      if (
+        !detail ||
+        !Array.isArray(detail.restoredCanvases) ||
+        detail.restoredCanvases.length === 0
+      ) {
+        return;
+      }
+      const matched = detail.restoredCanvases.find(
+        (r) =>
+          r.id === canvasId ||
+          (canvas?.backendUuid && r.backendUuid === canvas.backendUuid) ||
+          (canvas?.slug && r.slug === canvas.slug)
+      );
+      if (!matched) return;
+
+      if ((detail.reloadOpenEditor || !collaboration) && matched.scene && excalidrawAPIRef.current) {
+        try {
+          const parsedScene = JSON.parse(matched.scene) as CanvasScene;
+          const activeApi = excalidrawAPIRef.current;
+          activeApi.updateScene({
+            elements: (parsedScene.elements ?? []) as any,
+            appState: sanitizeAppState(parsedScene.appState) as any,
+          });
+          if (parsedScene.files && Object.keys(parsedScene.files).length > 0) {
+            activeApi.addFiles(Object.values(parsedScene.files) as any);
+          }
+        } catch (err) {
+          console.warn("[CanvasEditor] updateScene on agent backend sync failed:", err);
+        }
+      }
+    };
+
+    window.addEventListener(AGENT_BACKEND_SYNCED_EVENT, onBackendSynced);
+    return () => {
+      window.removeEventListener(AGENT_BACKEND_SYNCED_EVENT, onBackendSynced);
+    };
+  }, [canvasId, canvas?.backendUuid, canvas?.slug, collaboration]);
 
   const handlePullGit = useCallback(async () => {
     try {
@@ -287,9 +553,12 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     };
   }, [isAltHeld]);
 
+  const lastElementsSigRef = useRef<string>("");
+
   const setExcalidrawAPI = useCallback(
     (excalidrawApi: ExcalidrawImperativeAPI) => {
-      _setExcalidrawAPIState(excalidrawApi);
+      excalidrawAPIRef.current = excalidrawApi;
+      setApiState(excalidrawApi);
       setExcalidrawAPIStore(excalidrawApi);
     },
     [setExcalidrawAPIStore]
@@ -297,19 +566,28 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
 
   const updateElementById = useCallback(
     (elementId: string, patch: (el: any) => Partial<any>) => {
-      if (!api) return;
-      const next = api.getSceneElements().map((el: any) => {
+      const activeApi = excalidrawAPIRef.current;
+      if (!activeApi) return;
+      const current =
+        activeApi.getSceneElementsIncludingDeleted?.() ??
+        activeApi.getSceneElements();
+      let modified = false;
+      const next = current.map((el: any) => {
         if (el.id !== elementId) return el;
         const update = patch(el);
+        if (!update || Object.keys(update).length === 0) return el;
+        modified = true;
         return {
           ...el,
           ...update,
           version: (el.version ?? 0) + 1,
-          versionNonce: Math.floor(Math.random() * 1e6),
+          versionNonce: Math.floor(Math.random() * 1e9),
           updated: Date.now(),
         };
       });
-      api.updateScene({ elements: next as any });
+      if (modified) {
+        activeApi.updateScene({ elements: next as any });
+      }
     },
     []
   );
@@ -318,14 +596,26 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     (elements: readonly any[], appState: any, files: any) => {
       handleSceneChange(elements, appState, files);
 
-      if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
-      checkStatusTimerRef.current = setTimeout(() => {
-        checkCurrentFileStatus({
-          elements,
-          appState: sanitizeAppState(appState),
-          files,
-        });
-      }, 1000);
+      // Keep docs picker sidebar open state in sync if closed from Excalidraw UI
+      const isDocsOpen = appState?.openSidebar?.name === "docs-picker";
+      setDocsSidebarOpen((p) => (p === isDocsOpen ? p : isDocsOpen));
+
+      // Sync local drawing changes & selection awareness to Yjs
+      collaboration?.syncLocalScene(elements, appState, files);
+
+      // Avoid re-checking Git status on selection, cursor moves, or panning
+      const sig = `${elements.length}:${elements.reduce((acc, el: any) => acc + (el.version ?? 0), 0)}`;
+      if (sig !== lastElementsSigRef.current) {
+        lastElementsSigRef.current = sig;
+        if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
+        checkStatusTimerRef.current = setTimeout(() => {
+          checkCurrentFileStatus({
+            elements,
+            appState: sanitizeAppState(appState),
+            files,
+          });
+        }, 1000);
+      }
 
       const knownDims = knownDimsRef.current;
       const liveIds = new Set<string>();
@@ -398,21 +688,29 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
         return next;
       });
     },
-    [handleSceneChange, updateElementById, checkCurrentFileStatus]
+    [handleSceneChange, updateElementById, checkCurrentFileStatus, collaboration]
+  );
+
+  const handlePointerUpdate = useCallback(
+    (payload: any) => {
+      collaboration?.updateLocalPointer(payload);
+    },
+    [collaboration]
   );
 
   const insertEmbeddable = useCallback((link: string, dropPoint?: { clientX: number; clientY: number }) => {
-    if (!api) return;
+    const activeApi = excalidrawAPIRef.current;
+    if (!activeApi) return;
 
     let x = 100;
     let y = 100;
 
     if (dropPoint) {
-      const appState = api.getAppState() as any;
+      const appState = activeApi.getAppState() as any;
       x = (dropPoint.clientX - appState.offsetLeft - appState.scrollX) / appState.zoom.value;
       y = (dropPoint.clientY - appState.offsetTop - appState.scrollY) / appState.zoom.value;
     } else {
-      const appState = api.getAppState() as any;
+      const appState = activeApi.getAppState() as any;
       x = (-appState.scrollX + appState.width / 2) / appState.zoom.value - EMBED_WIDTH / 2;
       y = (-appState.scrollY + appState.height / 2) / appState.zoom.value - EMBED_HEIGHT / 2;
     }
@@ -446,8 +744,10 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
       customData: { isCollapsed: false },
     };
 
-    const currentElements = api.getSceneElements();
-    api.updateScene({ elements: [...currentElements, newElement as any] });
+    const currentElements =
+      activeApi.getSceneElementsIncludingDeleted?.() ??
+      activeApi.getSceneElements();
+    activeApi.updateScene({ elements: [...currentElements, newElement as any] });
   }, []);
 
   const handleInsertDoc = useCallback(
@@ -564,13 +864,23 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
 
   const handleToolbarDelete = useCallback(() => {
     if (!toolbarSnapshot) return;
-    if (!api) return;
-    const next = api.getSceneElements().map((el: any) =>
+    const activeApi = excalidrawAPIRef.current;
+    if (!activeApi) return;
+    const current =
+      activeApi.getSceneElementsIncludingDeleted?.() ??
+      activeApi.getSceneElements();
+    const next = current.map((el: any) =>
       el.id === toolbarSnapshot.elementId
-        ? { ...el, isDeleted: true, version: (el.version ?? 0) + 1, updated: Date.now() }
+        ? {
+            ...el,
+            isDeleted: true,
+            version: (el.version ?? 0) + 1,
+            versionNonce: Math.floor(Math.random() * 1e9),
+            updated: Date.now(),
+          }
         : el
     );
-    api.updateScene({ elements: next as any });
+    activeApi.updateScene({ elements: next as any });
   }, [toolbarSnapshot]);
 
   const handleToolbarUnlink = useCallback(() => {
@@ -600,12 +910,14 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   const [docsSidebarOpen, setDocsSidebarOpen] = useState(false);
 
   const handleToggleDocsSidebar = useCallback(() => {
-    setDocsSidebarOpen((prev) => !prev);
+    const opened = excalidrawAPIRef.current?.toggleSidebar({ name: "docs-picker" });
+    setDocsSidebarOpen(Boolean(opened));
   }, []);
 
   const handleSidebarSelect = useCallback(
     (docId: number) => {
       handleInsertDoc(docId);
+      excalidrawAPIRef.current?.toggleSidebar({ name: "docs-picker", force: false });
       setDocsSidebarOpen(false);
     },
     [handleInsertDoc]
@@ -648,8 +960,6 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [handleToggleDocsSidebar, handleAddNote, handleSaveShortcut, handleSaveAndCommitShortcut]);
 
-  const handlePointerUpdate = useCallback(() => {}, []);
-
   const renderTopRightUI = useCallback((isMobile: boolean) => (
     <div className={`tomo-toolbar ${isMobile ? "tomo-toolbar--mobile" : ""}`}>
       <button
@@ -675,10 +985,48 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
     </div>
   ), [docsSidebarOpen, handleToggleDocsSidebar, handleAddNote]);
 
-  if (isLoading || !initialScene || isLoading) {
+  if (notFound) {
+    const notFoundContent = (
+      <main
+        className="dashboard-main canvas-editor-loading"
+        style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16 }}
+      >
+        <Empty description="Canvas không tồn tại hoặc đã bị xóa" />
+        <Button
+          type="primary"
+          onClick={async () => {
+            try {
+              const newCanvas = await createNewCanvas();
+              if (panelMode) {
+                openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: newCanvas.id }, { title: newCanvas.title || "Untitled Canvas", singleton: true });
+              } else {
+                navigate(`/canvas/${newCanvas.id}`);
+              }
+            } catch (e) {
+              message.error("Không thể tạo canvas mới");
+            }
+          }}
+        >
+          Tạo canvas mới
+        </Button>
+      </main>
+    );
+    if (panelMode) return notFoundContent;
+    return (
+      <div className={`dashboard-layout theme-${theme}`}>
+        <AppBar variant="dashboard" />
+        <div className="dashboard-body">
+          <Sidebar />
+          {notFoundContent}
+        </div>
+      </div>
+    );
+  }
+
+  if (effectivelyLoading || !initialScene) {
     const loadingContent = (
       <main className="dashboard-main canvas-editor-loading">
-        <Loading label="Đang kết nối phòng vẽ thời gian thực…" />
+        <Loading label="Đang tải bảng vẽ…" />
       </main>
     );
     if (panelMode) return loadingContent;
@@ -696,13 +1044,45 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
   const canvasContent = (
     <main className="dashboard-main canvas-editor-main">
           <div className="canvas-editor-header">
-            <h2 className="canvas-editor-title">{canvas?.title || "Untitled Canvas"}</h2>
+            <Input
+              variant="borderless"
+              value={localTitle}
+              onChange={(e) => handleTitleChange(e.target.value)}
+              onFocus={() => { isTitleFocusedRef.current = true; }}
+              onBlur={() => {
+                isTitleFocusedRef.current = false;
+                if (!localTitle.trim()) {
+                  handleTitleChange("Untitled Canvas");
+                }
+                void triggerSave(getCurrentScene());
+              }}
+              onPressEnter={(e) => {
+                (e.target as HTMLInputElement).blur();
+              }}
+              className="canvas-editor-title-input"
+              placeholder="Untitled Canvas"
+            />
             <div className="canvas-editor-header-right">
+              {collaboration?.isConnected && (
+                <span style={{ fontSize: 12, color: "#52c41a", display: "inline-flex", alignItems: "center", gap: 4, marginRight: 8 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: "#52c41a" }} />
+                  Live
+                </span>
+              )}
               <span className="canvas-editor-save-status">
                 {saveStatus === "saving" && "Saving…"}
                 {saveStatus === "success" && "Saved"}
                 {saveStatus === "error" && "Save failed"}
               </span>
+              <Tooltip title="Khôi phục từ Server">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CloudDownloadOutlined />}
+                  loading={isRestoringCanvas}
+                  onClick={handleRestoreFromServer}
+                />
+              </Tooltip>
               <Tooltip title="Lưu (Ctrl+S)">
                 <Button
                   size="small"

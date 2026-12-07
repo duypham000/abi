@@ -10,9 +10,26 @@ export default defineConfig(async ({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const goApiTarget = env.VITE_GO_API_URL || "http://127.0.0.1:8080";
   const nodeApiTarget = env.VITE_NODE_API_URL || "http://127.0.0.1:8006";
-  const wsTarget = env.VITE_NODE_WS_URL || "ws://127.0.0.1:1234";
-  const isLocal = goApiTarget.includes("127.0.0.1") || goApiTarget.includes("localhost");
-  const secure = !isLocal;
+  const wsTarget = (env.VITE_NODE_WS_URL || "ws://127.0.0.1:1234").replace(/\/ws\/yjs\/?$/, "").replace(/\/+$/, "");
+
+  // Parse origin and base subpath so proxy works seamlessly with subpath targets (e.g. http://api.tomoo.uk/go)
+  const parseTarget = (urlStr: string) => {
+    try {
+      const u = new URL(urlStr);
+      return {
+        origin: u.origin,
+        basePath: u.pathname.replace(/\/+$/, ""),
+      };
+    } catch {
+      return { origin: urlStr, basePath: "" };
+    }
+  };
+
+  const goParsed = parseTarget(goApiTarget);
+  const nodeParsed = parseTarget(nodeApiTarget);
+
+  // Use secure: false in dev proxy to avoid rejecting unencrypted http or self-signed certs
+  const secure = false;
   const changeOrigin = true;
   const headers = undefined;
 
@@ -32,6 +49,34 @@ export default defineConfig(async ({ mode }) => {
         "prosemirror-state",
         "prosemirror-view",
         "prosemirror-transform",
+        "shiki",
+      ],
+    },
+    optimizeDeps: {
+      entries: ["index.html", "splash.html", "login.html"],
+      holdUntilCrawlEnd: true,
+      include: [
+        "ai",
+        "@ai-sdk/react",
+        "streamdown",
+        "@streamdown/code",
+        "@streamdown/math",
+        "@streamdown/cjk",
+        "@xyflow/react",
+        "motion/react",
+        "shiki",
+        "katex",
+        "nanoid",
+        "@rive-app/react-webgl2",
+        "radix-ui",
+        "@radix-ui/react-use-controllable-state",
+        "cmdk",
+        "embla-carousel-react",
+        "ansi-to-react",
+        "tokenlens",
+        "use-stick-to-bottom",
+        "react-jsx-parser",
+        "media-chrome/react",
       ],
     },
 
@@ -74,19 +119,38 @@ export default defineConfig(async ({ mode }) => {
       // on 127.0.0.1 while injecting the api.tomo.local Host header to avoid hosts file edits.)
       proxy: {
         "/api/v1/translate": {
-          target: nodeApiTarget,
+          target: nodeParsed.origin,
+          rewrite: (p) => (nodeParsed.basePath ? `${nodeParsed.basePath}${p}` : p),
           changeOrigin,
           headers,
           secure,
         },
         "/api": {
-          target: goApiTarget,
+          target: goParsed.origin,
+          rewrite: (p) => (goParsed.basePath ? `${goParsed.basePath}${p}` : p),
+          changeOrigin,
+          headers,
+          secure,
+          configure: (proxy) => {
+            proxy.on("error", (err, _req, res) => {
+              console.warn("[Vite Proxy API] error connecting to backend:", err.message);
+              if (res && "writeHead" in res && !res.headersSent) {
+                res.writeHead(502, { "Content-Type": "text/plain" });
+                res.end("Bad Gateway: Backend API unavailable");
+              }
+            });
+          },
+        },
+        "/actuator": {
+          target: goParsed.origin,
+          rewrite: (p) => (goParsed.basePath ? `${goParsed.basePath}${p}` : p),
           changeOrigin,
           headers,
           secure,
         },
-        "/actuator": {
-          target: goApiTarget,
+        "/go": {
+          target: goParsed.origin,
+          rewrite: (p) => (goParsed.basePath ? `${goParsed.basePath}${p.replace(/^\/go/, "")}` : p),
           changeOrigin,
           headers,
           secure,
@@ -95,8 +159,16 @@ export default defineConfig(async ({ mode }) => {
           target: wsTarget,
           ws: true,
           changeOrigin,
-          headers,
           secure,
+          configure: (proxy) => {
+            proxy.on("error", (err, _req, res) => {
+              console.warn("[Vite Proxy WS] error connecting to Yjs server:", err.message);
+              if (res && "writeHead" in res && !res.headersSent) {
+                res.writeHead(502, { "Content-Type": "text/plain" });
+                res.end("Bad Gateway: Yjs WebSocket backend unavailable");
+              }
+            });
+          },
         },
       },
     },

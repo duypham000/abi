@@ -9,10 +9,11 @@ import {
   LayoutGridIcon,
   FileTextIcon,
   FlaskConicalIcon,
-  BookOpenIcon,
   SettingsIcon,
   GripVerticalIcon,
   GitBranchIcon,
+  SparklesIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 import { useGoldenLayout } from "../golden/GoldenLayoutContext";
@@ -22,6 +23,11 @@ import type { RootState, AppDispatch } from "@/presentation/store";
 import { useRef, useEffect } from "react";
 import type { DragSource } from "golden-layout";
 import { useAuth } from "@/presentation/features/auth/hooks/useAuth";
+import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
+import {
+  preloadAgentPanel,
+  preloadWorkflowPanel,
+} from "@/presentation/features/agent/preloadAgentResources";
 import "./ActivityBar.scss";
 
 // ── Drag source hook (kept for Settings which still opens a GL panel) ──────
@@ -51,7 +57,6 @@ function useDragHandle(type: string) {
 const NAV_ITEMS: { icon: React.ReactNode; label: string; sidebarKey: SidebarKey }[] = [
   { icon: <LayoutGridIcon size={20} />,    label: "Features",       sidebarKey: "features" },
   { icon: <FileTextIcon size={20} />,      label: "Docs",           sidebarKey: "docs" },
-  { icon: <BookOpenIcon size={20} />,      label: "Series",         sidebarKey: "series" },
   { icon: <GitBranchIcon size={20} />,     label: "Source Control", sidebarKey: "git" },
   { icon: <FlaskConicalIcon size={20} />,  label: "Demo",           sidebarKey: "demo" },
 ];
@@ -112,11 +117,70 @@ function SettingsItem({ isActive, onOpen }: { isActive: boolean; onOpen: () => v
   );
 }
 
+// ── Workflow tab item (opens Workflow DAG in a GoldenLayout tab) ───────────
+function WorkflowTabItem({ onOpen }: { onOpen: () => void }) {
+  const dragRef = useDragHandle(PANEL_TYPES.WORKFLOW);
+
+  return (
+    <div className="activity-item">
+      <button
+        className="activity-item__btn"
+        title="Workflow (Open in Tab)"
+        onClick={onOpen}
+        onMouseEnter={() => void preloadWorkflowPanel()}
+        onFocus={() => void preloadWorkflowPanel()}
+        aria-label="Workflow"
+      >
+        <span className="activity-item__icon"><WorkflowIcon size={20} /></span>
+      </button>
+      <span
+        ref={dragRef}
+        className="activity-item__drag"
+        title="Drag to open Workflow in a GoldenLayout tab"
+        draggable={false}
+      >
+        <GripVerticalIcon size={10} />
+      </span>
+    </div>
+  );
+}
+
+// ── Agent dock item (toggles right Agent Dock + keeps drag handle for GL tab) ──
+function AgentDockItem({ isActive, onToggle }: { isActive: boolean; onToggle: () => void }) {
+  const dragRef = useDragHandle(PANEL_TYPES.AGENT);
+
+  return (
+    <div className={`activity-item${isActive ? " is-active" : ""}`}>
+      <button
+        className="activity-item__btn"
+        title="AI Agent (Ctrl+Shift+A)"
+        onClick={onToggle}
+        onMouseEnter={() => void preloadAgentPanel()}
+        onFocus={() => void preloadAgentPanel()}
+        aria-label="AI Agent"
+        aria-pressed={isActive}
+      >
+        <span className="activity-item__icon"><SparklesIcon size={20} /></span>
+      </button>
+      <span
+        ref={dragRef}
+        className="activity-item__drag"
+        title="Drag to open Agent in a GoldenLayout tab"
+        draggable={false}
+      >
+        <GripVerticalIcon size={10} />
+      </span>
+    </div>
+  );
+}
+
 // ── ActivityBar ───────────────────────────────────────────────────────────
 export function ActivityBar() {
   const { openPanel } = useGoldenLayout();
   const { user, logout, isLoggingOut } = useAuth();
   const activeSidebar = useSelector((s: RootState) => s.app.activeSidebar);
+  const isAgentDockOpen = useAgentStore((s) => s.isDockOpen);
+  const toggleAgentDock = useAgentStore((s) => s.toggleDock);
 
   return (
     <aside className="activity-bar">
@@ -133,6 +197,13 @@ export function ActivityBar() {
       </div>
 
       <div className="activity-bar__bottom">
+        <WorkflowTabItem
+          onOpen={() => openPanel(PANEL_TYPES.WORKFLOW, {}, { title: PANEL_TITLES[PANEL_TYPES.WORKFLOW], singleton: true })}
+        />
+        <AgentDockItem
+          isActive={isAgentDockOpen}
+          onToggle={toggleAgentDock}
+        />
         <SettingsItem
           isActive={false}
           onOpen={() => openPanel(PANEL_TYPES.SETTINGS, {}, { title: PANEL_TITLES[PANEL_TYPES.SETTINGS], singleton: true })}

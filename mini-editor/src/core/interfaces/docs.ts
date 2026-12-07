@@ -15,18 +15,34 @@ export interface DocRevisionDto extends DocRevisionSummaryDto {
   plainText: string | null;
 }
 
+export interface DocRemoteDiff {
+  docId: number;
+  localDoc: DocDto;
+  serverDoc: DocDto;
+  localRemoteHash: string;
+  serverRemoteHash: string;
+  detectedAt: string;
+}
+
 export interface DocDto {
   id: number;
   title: string;
   content: string | null;
   plainText: string | null;
   metadata: string | null;
-  seriesId?: number | null;
-  seriesName?: string | null;
   lastSync: string | null;
   status: DocStatus;
   createdBy: { id: number; username: string; email: string } | null;
   yjsState?: string | null;
+  backendUuid?: string | null;
+  slug?: string | null;
+  remoteStatus?: "pending" | "online" | "local-only";
+  remoteSyncError?: string | null;
+  remoteSyncNetworkError?: boolean;
+  remoteDiff?: DocRemoteDiff | null;
+  localHash?: string | null;
+  syncedHash?: string | null;
+  updatedAt?: string | null;
   preview?: string | null;
   highlights?: Record<string, string[]> | null;
 }
@@ -36,10 +52,11 @@ export interface DocRequest {
   content: string | null;
   plainText?: string | null;
   metadata: string | null;
-  seriesId?: number | null;
   lastSync: string | null;
   status: DocStatus;
   yjsState?: string | null;
+  backendUuid?: string | null;
+  slug?: string | null;
 }
 
 export interface DocMetadataProperty {
@@ -56,12 +73,15 @@ export interface DocMetadata {
   template: boolean;
   createdAt: string | null;
   bookmarks: string[];
+  folderId?: string | null;
+  deletedAt?: string | null;
 }
 
 export function parseDocMetadata(raw: string | null): DocMetadata {
   const defaults: DocMetadata = {
     starred: false, tags: [], tagColors: {}, properties: [],
     journal: false, template: false, createdAt: null, bookmarks: [],
+    folderId: null, deletedAt: null,
   };
   if (!raw) return defaults;
   try {

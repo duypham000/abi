@@ -12,6 +12,8 @@ export interface GoldenLayoutContextValue {
   layout: GoldenLayout | null;
   /** Open (or focus) a panel by type */
   openPanel: (type: PanelType, state?: PanelState, options?: OpenPanelOptions) => void;
+  /** Update the tab title of open panel(s) matching type + state.id */
+  updatePanelTitle: (type: PanelType, stateMatch: PanelState, newTitle: string) => void;
   /** Load a preset layout configuration */
   loadPreset: (config: LayoutConfig) => void;
   /** Restore the default layout and clear saved state */
@@ -40,6 +42,7 @@ const noop = () => {};
 export const GoldenLayoutContext = createContext<GoldenLayoutContextValue>({
   layout: null,
   openPanel: noop,
+  updatePanelTitle: noop,
   loadPreset: noop,
   resetLayout: noop,
   reorderActiveTab: noop,

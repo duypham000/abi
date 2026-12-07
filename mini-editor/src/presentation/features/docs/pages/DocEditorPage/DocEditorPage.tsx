@@ -8,10 +8,13 @@ import Sidebar from "@/presentation/features/dashboard/components/Sidebar";
 import { AppBar } from "@/presentation/components/AppBar";
 import { type RootState, type AppDispatch } from "@/presentation/store";
 import { setCurrentDocId } from "@/presentation/store/docsSlice";
-import { useDeleteDocMutation, useCreateDocMutation } from "@/infrastructure/api/docsApi";
+import { useDeleteDocMutation, useCreateDocMutation, useRestoreDocsFromServerMutation, docsApi, type DeleteScope } from "@/infrastructure/api/docsApi";
+import { cacheDoc } from "@/infrastructure/tauri/docCacheService";
+import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { parseDocMetadata } from "@/core/interfaces/docs";
 import { useDocEditor } from "../../hooks/useDocEditor";
 import { usePersistedState } from "@/presentation/hooks/usePersistedState";
+import { parseOrHashId } from "@/core/utils/idUtils";
 import { useDocPopup } from "@/presentation/hooks/useDocPopup";
 import { DocEditorToolbar } from "./components/DocEditorToolbar";
 import { DocRightPanel } from "./components/DocRightPanel";
@@ -19,18 +22,34 @@ import { ImportModal, type ImportFormat, type ImportTextFormat } from "./compone
 import { ExportModal } from "./components/ExportModal/ExportModal";
 import { DocEditorBody } from "./components/DocEditorBody";
 import { Loading } from "@/presentation/components/ui/Loading/Loading";
+import { useYjsCollaboration } from "../../hooks/useYjsCollaboration";
+import { useGitDocSync } from "../../hooks/useGitDocSync";
+import type { BlockNoteChangeMeta } from "@/presentation/components/BlockNote/useBlockNoteEditor";
+import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 import { DocRevisionPanel } from "./components/DocRevisionPanel/DocRevisionPanel";
 import { FindReplaceBar } from "./components/FindReplaceBar/FindReplaceBar";
 import { useFindAndReplace } from "./hooks/useFindAndReplace";
 import { DocGitHistoryDrawer } from "@/presentation/features/git/components/DocGitHistoryDrawer";
-import { GitConflictModal } from "@/presentation/features/git/components/GitConflictModal";
+import { GitConflictModal, type GitConflictResolvedResult } from "@/presentation/features/git/components/GitConflictModal";
+import type { GitConflictItem } from "@/core/interfaces/github";
 import {
+  useGetGithubUserQuery,
   useSaveGitFileMutation,
   useGetWorkspaceManifestQuery,
   useGetFileHistoryQuery,
   useCheckFileStatusMutation,
   usePullRepoMutation,
+  githubApi,
 } from "@/infrastructure/api/githubApi";
+import {
+  AGENT_BACKEND_SYNCED_EVENT,
+  type AgentBackendSyncedDetail,
+} from "@/infrastructure/agent/workspace/miniEditorWorkspaceBridge";
+import {
+  AGENT_DEEPLINK_NAVIGATE_EVENT,
+  consumePendingDeeplink,
+  type AgentDeeplinkTarget,
+} from "@/infrastructure/agent/workspace/agentDeeplink";
 import "./DocEditorPage.scss";
 
 export interface EditorSettings {
@@ -54,10 +73,76 @@ function parseInitialBlocks(content: string | null | undefined): unknown[] {
   try {
     const parsed = JSON.parse(content);
     if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.content)) return parsed.content;
     return [];
   } catch {
-    return [];
+    return [{ type: "paragraph", content: [{ type: "text", text: content, styles: {} }] }];
   }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractBlockPlainText(block: any): string {
+  if (!block) return "";
+  if (typeof block.text === "string") return block.text;
+  const content = block.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((c: any) => (typeof c === "string" ? c : typeof c?.text === "string" ? c.text : ""))
+      .join("");
+  }
+  return "";
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function findBlockRecursive(blocks: any[], predicate: (b: any) => boolean): any | null {
+  if (!Array.isArray(blocks)) return null;
+  for (const b of blocks) {
+    if (predicate(b)) return b;
+    if (Array.isArray(b.children) && b.children.length > 0) {
+      const childMatch = findBlockRecursive(b.children, predicate);
+      if (childMatch) return childMatch;
+    }
+  }
+  return null;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function findLineTargetInDocument(blocks: any[], targetLine: number): { block: any; codeLineOffset?: number } | null {
+  if (!Array.isArray(blocks) || blocks.length === 0) return null;
+  let lineCursor = 1;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let lastBlock: any = null;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const walk = (list: any[]): { block: any; codeLineOffset?: number } | null => {
+    for (const b of list) {
+      lastBlock = b;
+      if (b.type === "codeBlock") {
+        const text = extractBlockPlainText(b);
+        const lineCount = Math.max(1, text.split(/\r?\n/).length);
+        const blockStart = lineCursor;
+        const blockEnd = lineCursor + lineCount - 1;
+        if (targetLine >= blockStart && targetLine <= blockEnd) {
+          return { block: b, codeLineOffset: targetLine - blockStart };
+        }
+        lineCursor += lineCount;
+      } else {
+        if (lineCursor === targetLine) {
+          return { block: b };
+        }
+        lineCursor += 1;
+      }
+      if (Array.isArray(b.children) && b.children.length > 0) {
+        const childRes = walk(b.children);
+        if (childRes) return childRes;
+      }
+    }
+    return null;
+  };
+
+  return walk(blocks) ?? (lastBlock ? { block: lastBlock } : null);
 }
 
 interface DocEditorPageProps {
@@ -68,12 +153,12 @@ interface DocEditorPageProps {
 export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPageProps) {
   const params = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { openPanel } = useLayoutManager();
+  const { openPanel, closePanel, updatePanelTitle } = useLayoutManager();
 
   const docId = docIdProp ?? Number(params.id);
   const dispatch = useDispatch<AppDispatch>();
   const theme = useSelector((state: RootState) => state.app.theme);
-  const isDirty = useSelector((state: RootState) => state.docs.isDirty);
+  const authUser = useSelector((state: RootState) => state.auth.user);
 
   const [editorSettings, setEditorSettings] = usePersistedState<EditorSettings>("editor-settings-v2", DEFAULT_SETTINGS);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -95,20 +180,39 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
 
   const {
     doc,
+    isSavedOnline,
+    isCheckingRemote,
+    isSyncedToServer,
     isLoading,
     isFetching,
     saveStatus,
+    persistenceState,
+    isDirty,
+    justSaved,
+    lastError,
+    lastSavedLocalAt,
+    lastSyncedRemoteAt,
+    isDraft,
     handleBlocksChange: baseHandleBlocksChange,
     handleTitleChange: baseHandleTitleChange,
     handleMetadataChange,
-    handleSeriesIdChange,
     triggerSave,
     runWithSaveStatus,
-  } = useDocEditor(docId, editorRef);
+    getLatestSnapshot,
+    applyExternalSyncedDoc,
+    setCollabActive,
+    hasServerDiff,
+    dismissSyncConflict,
+  } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
 
-  const initialFetchDoneRef = useRef(false);
-  if (doc && !isFetching) initialFetchDoneRef.current = true;
-  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current);
+  const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
+  if (initialFetchDoneRef.current.docId !== docId) {
+    initialFetchDoneRef.current = { docId, done: false };
+  }
+  if (doc && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
 
   const { openDocPopup } = useDocPopup();
   const [deleteDoc] = useDeleteDocMutation();
@@ -128,87 +232,324 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const [hasGitChanges, setHasGitChanges] = useState(false);
   const [hasConflict, setHasConflict] = useState(false);
   const [remoteUpdated, setRemoteUpdated] = useState(false);
+  const [conflictSnapshot, setConflictSnapshot] = useState<GitConflictItem | null>(null);
 
   const checkStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const gitFilePath = `docs/doc-${docId}.json`;
+  const { data: githubUser } = useGetGithubUserQuery();
+  const hasGit = Boolean(
+    githubUser?.connected && (githubUser?.activeRepoName || githubUser?.active_repo_name)
+  );
 
-  const { data: manifest } = useGetWorkspaceManifestQuery();
-  const { data: fileHistory } = useGetFileHistoryQuery(gitFilePath, { skip: !docId });
+  const { data: manifest } = useGetWorkspaceManifestQuery(undefined, { skip: !hasGit });
+
+  const gitFilePath = useMemo(() => {
+    const slugKey = doc?.slug || null;
+    const uuidKey = doc?.backendUuid || null;
+    const matched = manifest?.items?.find((item) => {
+      const candidates = [slugKey, uuidKey, String(docId)].filter(Boolean) as string[];
+      for (const c of candidates) {
+        const prefixed = c.startsWith("doc-") ? c : `doc-${c}`;
+        if (
+          item.id === c ||
+          item.id === prefixed ||
+          item.slug === c ||
+          item.slug === prefixed ||
+          item.path === `docs/${prefixed}.json`
+        ) {
+          return true;
+        }
+      }
+      return (
+        (item.type === "doc" || item.path.startsWith("docs/doc-")) &&
+        parseOrHashId(item.id.startsWith("doc-") ? item.id : `doc-${item.id}`, "doc-") === docId
+      );
+    });
+    if (matched?.path) return matched.path;
+    return `docs/doc-${docId}.json`;
+  }, [manifest, doc?.slug, doc?.backendUuid, docId]);
+
+  const { data: fileHistory } = useGetFileHistoryQuery(gitFilePath, {
+    skip: !hasGit || !docId || isLoading,
+  });
 
   const isDocOnGit = useMemo(() => {
     if (!docId) return false;
-    const inManifest = manifest?.items?.some(
-      (item) => item.id === `doc-${docId}` || item.path === gitFilePath
-    );
+    const candidates = [doc?.slug, doc?.backendUuid, String(docId)].filter(Boolean) as string[];
+    const inManifest = manifest?.items?.some((item) => {
+      if (item.path === gitFilePath) return true;
+      return candidates.some((c) => {
+        const prefixed = c.startsWith("doc-") ? c : `doc-${c}`;
+        return item.id === c || item.id === prefixed || item.slug === c || item.slug === prefixed;
+      });
+    });
     const hasHistory = Array.isArray(fileHistory) && fileHistory.length > 0;
-    return Boolean(inManifest || hasHistory || gitFileStatus !== "untracked");
-  }, [manifest, fileHistory, docId, gitFilePath, gitFileStatus]);
+    return Boolean(inManifest || hasHistory);
+  }, [manifest, fileHistory, docId, doc?.slug, doc?.backendUuid, gitFilePath]);
+
+  // Yjs real-time collaboration is only activated when document exists online on backend or git
+  const needsGitSync = Boolean(
+    !isLoading &&
+    !isCheckingRemote &&
+    docId > 0 &&
+    isDocOnGit &&
+    !isSavedOnline &&
+    !doc?.backendUuid &&
+    !isDirty
+  );
+  const { backendDocId: syncedBackendId, status: gitSyncStatus } = useGitDocSync(
+    docId,
+    gitFilePath,
+    needsGitSync
+  );
+
+  // Kích hoạt Yjs ngầm ngay khi doc có danh tính server (backendUuid), không đợi syncSingle() hoàn tất
+  const isOnlineDoc = Boolean(
+    docId > 0 && (doc?.backendUuid || isSavedOnline || gitSyncStatus === "synced")
+  );
+
+  // Stabilize room target ID and editor mode per docId to prevent mid-edit solo <-> collab remounting
+  const collabTargetRef = useRef<{ docId: number; targetId: number | string } | null>(null);
+  if (collabTargetRef.current?.docId !== docId) {
+    collabTargetRef.current = null;
+  }
+  if (isOnlineDoc && !collabTargetRef.current) {
+    collabTargetRef.current = {
+      docId,
+      targetId: syncedBackendId || doc?.backendUuid || docId,
+    };
+  }
+  const stableCollabTargetId = isOnlineDoc
+    ? (collabTargetRef.current?.targetId ?? syncedBackendId ?? doc?.backendUuid ?? docId)
+    : -1;
+
+  const { collaboration: rawCollaboration } = useYjsCollaboration(
+    stableCollabTargetId,
+    authUser,
+    isOnlineDoc
+  );
+
+  // Lock editor mode once mounted for this docId if user already started editing in solo mode
+  const mountedModeRef = useRef<{ docId: number; mode: "solo" | "collab" } | null>(null);
+  if (mountedModeRef.current?.docId !== docId) {
+    mountedModeRef.current = null;
+  }
+  const readyToMountEditor =
+    !isLoading &&
+    !(isFetching && !initialFetchDoneRef.current.done);
+
+  if (readyToMountEditor && !mountedModeRef.current) {
+    mountedModeRef.current = {
+      docId,
+      mode: rawCollaboration ? "collab" : "solo",
+    };
+  }
+  const effectiveCollab =
+    mountedModeRef.current?.mode === "solo" && isDirty ? null : rawCollaboration;
+
+  useEffect(() => {
+    setCollabActive(Boolean(effectiveCollab));
+  }, [effectiveCollab, setCollabActive]);
+
+  const collaboration = effectiveCollab;
+  const pageLoading = effectivelyLoading;
+
+  const handleOpenSyncMerge = useCallback(() => {
+    dismissSyncConflict();
+    if (panelMode) {
+      openPanel(
+        PANEL_TYPES.DOC_SYNC_MERGE,
+        { id: docId },
+        { title: `Đồng bộ: ${doc?.title || `Doc #${docId}`}`, singleton: true }
+      );
+    } else {
+      navigate(`/docs/${docId}/sync`);
+    }
+  }, [dismissSyncConflict, panelMode, openPanel, docId, doc?.title, navigate]);
 
   const checkCurrentFileStatus = useCallback(
-    async (currentContent?: unknown, currentTitle?: string) => {
-      if (!docId) return;
+    async (
+      currentContent?: unknown,
+      currentTitle?: string,
+      options?: { fetchRemote?: boolean }
+    ) => {
+      if (!docId || !hasGit) return null;
       try {
+        const snap = getLatestSnapshot();
         let contentData = currentContent;
         if (contentData === undefined) {
+          const rawContent = snap?.content ?? doc?.content ?? "[]";
           try {
-            contentData = JSON.parse(doc?.content || "[]");
+            contentData = JSON.parse(rawContent || "[]");
           } catch {
-            contentData = doc?.content;
+            contentData = rawContent;
           }
         }
         const payload = {
           id: doc?.id ?? docId,
-          title: currentTitle ?? doc?.title,
+          title: currentTitle ?? snap?.title ?? doc?.title,
           slug: `doc-${docId}`,
-          status: doc?.status,
-          metadata: doc?.metadata,
+          status: snap?.status ?? doc?.status,
+          metadata: snap?.metadata ?? doc?.metadata,
           content: contentData,
         };
+        const payloadStr = JSON.stringify(payload);
         const res = await checkFileStatus({
           file_path: gitFilePath,
-          content: JSON.stringify(payload),
+          content: payloadStr,
+          fetch_remote: Boolean(options?.fetchRemote),
         }).unwrap();
 
         setGitFileStatus(res.status);
         setHasGitChanges(Boolean(res.has_changes));
         setHasConflict(Boolean(res.has_conflict));
         setRemoteUpdated(Boolean(res.remote_updated));
+
+        if (res.has_conflict || res.status === "conflict") {
+          setConflictSnapshot({
+            path: gitFilePath,
+            isConflicted: true,
+            baseContent: res.base_content,
+            oursContent: res.ours_content || payloadStr,
+            theirsContent: res.theirs_content,
+          });
+        } else {
+          setConflictSnapshot(null);
+        }
+        return res;
       } catch (err) {
         console.warn("[DocEditor] checkFileStatus error:", err);
+        return null;
       }
     },
-    [docId, doc?.id, doc?.title, doc?.content, doc?.status, doc?.metadata, gitFilePath, checkFileStatus]
+    [docId, hasGit, doc?.id, doc?.title, doc?.content, doc?.status, doc?.metadata, gitFilePath, checkFileStatus, getLatestSnapshot]
   );
+
+  const handleManualCheckGitStatus = useCallback(async () => {
+    const res = await checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
+    if (!res) {
+      message.error("Không thể kiểm tra trạng thái Git");
+      return;
+    }
+    if (res.has_conflict || res.status === "conflict") {
+      message.warning("Phát hiện xung đột giữa bản trên máy và Git remote!");
+      setShowConflictModal(true);
+    } else if (res.remote_updated || res.status === "behind") {
+      message.info("Có bản cập nhật mới trên Git remote — Nhấn nút Pull để tải về.");
+    } else if (res.has_changes || res.status === "modified") {
+      message.info("Tài liệu có thay đổi local chưa commit lên Git.");
+    } else if (res.status === "untracked") {
+      message.info("Tài liệu chưa được đẩy lên GitHub.");
+    } else {
+      message.success("Tài liệu đã đồng bộ hoàn toàn với Git!");
+    }
+  }, [checkCurrentFileStatus]);
 
   const handleBlocksChange = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (blocks: any[]) => {
-      baseHandleBlocksChange(blocks);
+    (blocks: any[], meta?: BlockNoteChangeMeta) => {
+      baseHandleBlocksChange(blocks, meta);
+      if (!hasGit) return;
       if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
       checkStatusTimerRef.current = setTimeout(() => {
-        checkCurrentFileStatus(blocks);
-      }, 500);
+        void checkCurrentFileStatus(blocks, undefined, { fetchRemote: false });
+      }, 800);
     },
-    [baseHandleBlocksChange, checkCurrentFileStatus]
+    [baseHandleBlocksChange, checkCurrentFileStatus, hasGit]
   );
 
   const handleTitleChange = useCallback(
     (newTitle: string) => {
       baseHandleTitleChange(newTitle);
+      if (panelMode && docId > 0) {
+        updatePanelTitle(PANEL_TYPES.DOC_EDITOR, { id: docId }, newTitle || "Untitled");
+      }
+      if (!hasGit) return;
       if (checkStatusTimerRef.current) clearTimeout(checkStatusTimerRef.current);
       checkStatusTimerRef.current = setTimeout(() => {
-        checkCurrentFileStatus(undefined, newTitle);
-      }, 500);
+        void checkCurrentFileStatus(undefined, newTitle, { fetchRemote: false });
+      }, 800);
     },
-    [baseHandleTitleChange, checkCurrentFileStatus]
+    [baseHandleTitleChange, panelMode, docId, updatePanelTitle, checkCurrentFileStatus, hasGit]
   );
 
   useEffect(() => {
-    if (doc?.id) {
-      checkCurrentFileStatus();
+    if (panelMode && docId > 0 && doc?.title !== undefined) {
+      updatePanelTitle(PANEL_TYPES.DOC_EDITOR, { id: docId }, doc.title || "Untitled");
     }
-  }, [doc?.id, checkCurrentFileStatus]);
+  }, [panelMode, docId, doc?.title, updatePanelTitle]);
+
+  useEffect(() => {
+    if (doc?.id && hasGit) {
+      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
+    }
+  }, [doc?.id, hasGit, checkCurrentFileStatus]);
+
+  useEffect(() => {
+    if (!doc?.id || !hasGit) return;
+    const onFocus = () => {
+      void checkCurrentFileStatus(undefined, undefined, { fetchRemote: true });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [doc?.id, hasGit, checkCurrentFileStatus]);
+
+  const applyGitContentToEditor = useCallback(
+    async (rawContent: string | unknown, actionLabel: string) => {
+      try {
+        let parsed: any = rawContent;
+        if (typeof rawContent === "string") {
+          try {
+            parsed = JSON.parse(rawContent);
+          } catch {
+            parsed = rawContent;
+          }
+        }
+
+        let blocksToApply: any[] = [];
+        let titleToApply = "";
+
+        if (Array.isArray(parsed)) {
+          blocksToApply = parsed;
+        } else if (parsed && typeof parsed === "object") {
+          if (parsed.title && typeof parsed.title === "string") {
+            titleToApply = parsed.title;
+          }
+          if (Array.isArray(parsed.content)) {
+            blocksToApply = parsed.content;
+          } else if (typeof parsed.content === "string") {
+            blocksToApply = parseInitialBlocks(parsed.content) as any[];
+          }
+        } else if (typeof rawContent === "string") {
+          blocksToApply = parseInitialBlocks(rawContent) as any[];
+        }
+
+        if (blocksToApply.length > 0 && editorRef.current) {
+          try {
+            editorRef.current.replaceBlocks(editorRef.current.document, blocksToApply);
+          } catch (e) {
+            console.warn("[DocEditor] replaceBlocks failed:", e);
+          }
+          handleBlocksChange(blocksToApply);
+        }
+
+        if (titleToApply && titleToApply !== doc?.title) {
+          handleTitleChange(titleToApply);
+        }
+
+        if (blocksToApply.length > 0 || titleToApply) {
+          await triggerSave();
+          message.success(`Đã ${actionLabel} từ Git`);
+        } else {
+          message.warning("Nội dung Git không chứa khối văn bản hợp lệ");
+        }
+      } catch (err) {
+        console.error(`[DocEditor] Failed to apply ${actionLabel}:`, err);
+        message.error(`Không thể xử lý nội dung để ${actionLabel}`);
+      }
+    },
+    [doc?.title, handleBlocksChange, handleTitleChange, triggerSave]
+  );
 
   const handlePullGit = async () => {
     try {
@@ -217,7 +558,32 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
         message.warning("Đã kéo từ Git nhưng có xung đột!");
         setShowConflictModal(true);
       } else {
+        // Sync all pulled docs from backend DB into local SQLite
+        if (isTauri()) {
+          try {
+            const pullRes = await dispatch(
+              docsApi.endpoints.syncPullRemote.initiate(undefined, { forceRefetch: true })
+            ).unwrap();
+            if (pullRes?.items && Array.isArray(pullRes.items)) {
+              for (const item of pullRes.items) {
+                await cacheDoc(item, { force: true });
+              }
+            }
+          } catch (e) {
+            console.warn("[DocEditor] syncPullRemote after git pull failed:", e);
+          }
+        }
         message.success("Đã đồng bộ nội dung mới nhất từ Git!");
+        try {
+          const fileRes = await dispatch(
+            githubApi.endpoints.getGitFile.initiate(gitFilePath, { forceRefetch: true })
+          ).unwrap();
+          if (fileRes?.content) {
+            await applyGitContentToEditor(fileRes.content, "cập nhật nội dung mới nhất");
+          }
+        } catch (e) {
+          console.warn("[DocEditor] Failed to reload editor blocks after pull:", e);
+        }
         checkCurrentFileStatus();
       }
     } catch (err: unknown) {
@@ -229,8 +595,16 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   const handleSaveToGit = async () => {
     if (!doc) return;
     try {
+      // Ensure latest editor blocks are flushed into useDocEditor snapshot before saving
+      if (editorRef.current?.document) {
+        baseHandleBlocksChange(editorRef.current.document);
+      }
       await triggerSave();
-      let contentData: unknown = editorRef.current?.document ?? doc.content;
+      const snap = getLatestSnapshot();
+      const latestTitle = snap?.title ?? doc.title;
+      const latestStatus = snap?.status ?? doc.status;
+      const latestMeta = snap?.metadata ?? doc.metadata;
+      let contentData: unknown = editorRef.current?.document ?? snap?.content ?? doc.content;
       if (typeof contentData === "string") {
         try {
           contentData = JSON.parse(contentData || "[]");
@@ -240,16 +614,17 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       }
       const payload = {
         id: doc.id,
-        title: doc.title,
+        backend_uuid: doc.backendUuid ?? undefined,
+        title: latestTitle,
         slug: `doc-${doc.id}`,
-        status: doc.status,
-        metadata: doc.metadata,
+        status: latestStatus,
+        metadata: latestMeta,
         content: contentData,
         saved_at: new Date().toISOString(),
       };
       const commitMsg = isDocOnGit
-        ? `Update ${doc.title || `doc-${doc.id}`}`
-        : `Add ${doc.title || `doc-${doc.id}`} to Git workspace`;
+        ? `Update ${latestTitle || `doc-${doc.id}`}`
+        : `Add ${latestTitle || `doc-${doc.id}`} to Git workspace`;
 
       await saveGitFile({
         path: gitFilePath,
@@ -264,7 +639,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           ? `Đã lưu và commit lên GitHub: ${gitFilePath}`
           : `Đã lưu và đẩy lên GitHub: ${gitFilePath}`
       );
-      checkCurrentFileStatus(contentData, doc.title);
+      checkCurrentFileStatus(contentData, latestTitle);
     } catch (err) {
       const errMsg = (err as { data?: { message?: string } })?.data?.message;
       message.error(errMsg ? `Failed to push to GitHub: ${errMsg}` : "Failed to push to GitHub");
@@ -277,33 +652,29 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       setShowConflictModal(true);
       return;
     }
+    // Prioritize saving local editor changes instead of overwriting them with a pull
+    if (isDirty || hasGitChanges) {
+      await handleSaveToGit();
+      return;
+    }
     if (remoteUpdated || gitFileStatus === "behind") {
       message.info("Nội dung trên Git đã được cập nhật — Đang kéo (pull) về...");
       await handlePullGit();
       return;
     }
-    if (gitFileStatus === "clean" && !hasGitChanges && !isDirty) {
+    if (gitFileStatus === "clean") {
       message.info("Tài liệu đã được lưu và đồng bộ với Git (không có thay đổi mới).");
       return;
     }
     await handleSaveToGit();
   }, [hasConflict, gitFileStatus, remoteUpdated, hasGitChanges, isDirty, handleSaveToGit, handlePullGit]);
 
-  const handleRestoreGitSnapshot = (snapshotContent: string) => {
-    try {
-      const parsed = JSON.parse(snapshotContent);
-      if (parsed.content) {
-        const strContent = typeof parsed.content === "string" ? parsed.content : JSON.stringify(parsed.content);
-        handleBlocksChange(parseInitialBlocks(strContent));
-        message.success("Restored content from Git snapshot");
-      }
-    } catch {
-      message.error("Could not parse snapshot content as JSON");
-    }
+  const handleRestoreGitSnapshot = async (snapshotContent: string) => {
+    await applyGitContentToEditor(snapshotContent, "khôi phục phiên bản");
   };
 
   const docMeta = useMemo(() => parseDocMetadata(doc?.metadata ?? null), [doc?.metadata]);
-  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id]);
+  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id, doc?.content]);
 
   function handleSettingsChange(next: EditorSettings) {
     setEditorSettings(next);
@@ -394,10 +765,200 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     return () => { tt.off("transaction", update); };
   }, [editor]);
 
-  async function handleDelete() {
-    await deleteDoc(docId);
-    navigate("/docs");
+  async function handleDelete(scope: DeleteScope = "server") {
+    await deleteDoc({ id: docId, scope });
+    if (panelMode) {
+      closePanel(PANEL_TYPES.DOC_EDITOR, { id: docId });
+    } else {
+      navigate("/docs");
+    }
   }
+
+  const [restoreDocsFromServer, { isLoading: isRestoringFromServer }] = useRestoreDocsFromServerMutation();
+
+  async function handleRestoreFromServer() {
+    try {
+      const res = await restoreDocsFromServer({ ids: [docId] }).unwrap();
+      if (res.restored.length > 0) {
+        applyExternalSyncedDoc(res.restored[0]);
+        message.success("Đã khôi phục tài liệu từ Server!");
+      } else {
+        message.warning("Không tìm thấy bản lưu của tài liệu này trên Server.");
+      }
+    } catch (err: any) {
+      message.error(err?.data?.message || "Khôi phục từ Server thất bại");
+    }
+  }
+
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const navigateToDocDeeplinkTarget = useCallback(
+    (target: AgentDeeplinkTarget) => {
+      const ed = editorRef.current;
+      if (!ed) return;
+      const blocks = ed.document ?? [];
+      if (!Array.isArray(blocks) || blocks.length === 0) return;
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let matchedBlock: any = null;
+      let codeLineOffset: number | undefined;
+
+      if (target.blockId) {
+        const bid = target.blockId.trim();
+        matchedBlock =
+          findBlockRecursive(blocks, (b) => b.id === bid) ??
+          findBlockRecursive(blocks, (b) => typeof b.id === "string" && b.id.startsWith(bid));
+        if (matchedBlock && matchedBlock.type === "codeBlock" && target.startLine != null) {
+          codeLineOffset = Math.max(0, target.startLine - 1);
+        }
+      }
+
+      if (!matchedBlock && target.heading) {
+        const needle = target.heading.trim().toLowerCase();
+        if (needle) {
+          matchedBlock =
+            findBlockRecursive(
+              blocks,
+              (b) => b.type === "heading" && extractBlockPlainText(b).toLowerCase().includes(needle)
+            ) ??
+            findBlockRecursive(blocks, (b) => extractBlockPlainText(b).toLowerCase().includes(needle));
+        }
+      }
+
+      if (!matchedBlock && target.startLine != null) {
+        const lineHit = findLineTargetInDocument(blocks, target.startLine);
+        if (lineHit) {
+          matchedBlock = lineHit.block;
+          codeLineOffset = lineHit.codeLineOffset;
+        }
+      }
+
+      if (!matchedBlock && target.searchText) {
+        const needle = target.searchText.trim().toLowerCase();
+        if (needle) {
+          matchedBlock = findBlockRecursive(blocks, (b) =>
+            extractBlockPlainText(b).toLowerCase().includes(needle)
+          );
+        }
+      }
+
+      if (!matchedBlock) return;
+
+      try {
+        ed.setTextCursorPosition(matchedBlock, "start");
+        ed.focus();
+      } catch {
+        // ignore cursor placement errors
+      }
+
+      // If jumping to a specific line inside a code block or searchText, position ProseMirror selection
+      const tt = ed._tiptapEditor;
+      if (tt && (codeLineOffset !== undefined || target.searchText)) {
+        try {
+          const textToFind =
+            codeLineOffset !== undefined && matchedBlock.type === "codeBlock"
+              ? extractBlockPlainText(matchedBlock).split(/\r?\n/)[codeLineOffset]?.trim()
+              : target.searchText?.trim();
+          if (textToFind) {
+            let foundPos: { from: number; to: number } | null = null;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            tt.state.doc.descendants((node: any, pos: number) => {
+              if (foundPos || !node.isText || !node.text) return;
+              const idx = (node.text as string).toLowerCase().indexOf(textToFind.toLowerCase());
+              if (idx !== -1) {
+                foundPos = { from: pos + idx, to: pos + idx + textToFind.length };
+              }
+            });
+            if (foundPos) {
+              tt.chain().setTextSelection(foundPos).run();
+            }
+          }
+        } catch {
+          // ignore selection errors
+        }
+      }
+
+      requestAnimationFrame(() => {
+        const scope = editorAreaRef.current ?? document;
+        const el = scope.querySelector(`[data-id="${matchedBlock.id}"]`) as HTMLElement | null;
+        if (!el) return;
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("doc-deeplink-highlight");
+        // Force reflow so animation restarts on repeated clicks
+        void el.offsetWidth;
+        el.classList.add("doc-deeplink-highlight");
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current);
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          el.classList.remove("doc-deeplink-highlight");
+          highlightTimerRef.current = null;
+        }, 2300);
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (effectivelyLoading || !editor || !docId) return;
+
+    const pending = consumePendingDeeplink("doc", docId, [doc?.backendUuid, doc?.slug]);
+    if (pending) {
+      const t = window.setTimeout(() => navigateToDocDeeplinkTarget(pending), 120);
+      return () => window.clearTimeout(t);
+    }
+  }, [effectivelyLoading, editor, docId, doc?.backendUuid, doc?.slug, navigateToDocDeeplinkTarget]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDeeplink = (event: Event) => {
+      const target = (event as CustomEvent<AgentDeeplinkTarget>).detail;
+      if (!target || target.kind !== "doc") return;
+      const matchesDoc =
+        target.resolvedId === docId ||
+        target.rawRef === String(docId) ||
+        target.rawRef === `doc-${docId}` ||
+        (doc?.backendUuid && target.rawRef === doc.backendUuid) ||
+        (doc?.slug && target.rawRef === doc.slug);
+      if (!matchesDoc) return;
+
+      consumePendingDeeplink("doc", docId, [doc?.backendUuid, doc?.slug]);
+      window.setTimeout(() => navigateToDocDeeplinkTarget(target), 60);
+    };
+    window.addEventListener(AGENT_DEEPLINK_NAVIGATE_EVENT, onDeeplink);
+    return () => {
+      window.removeEventListener(AGENT_DEEPLINK_NAVIGATE_EVENT, onDeeplink);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, [docId, doc?.backendUuid, doc?.slug, navigateToDocDeeplinkTarget]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onBackendSynced = (event: Event) => {
+      const detail = (event as CustomEvent<AgentBackendSyncedDetail>).detail;
+      if (!detail || !Array.isArray(detail.restoredDocs) || detail.restoredDocs.length === 0) {
+        return;
+      }
+      const matched = detail.restoredDocs.find(
+        (r) =>
+          r.id === docId ||
+          (doc?.backendUuid && r.backendUuid === doc.backendUuid) ||
+          (doc?.slug && r.slug === doc.slug)
+      );
+      if (!matched) return;
+
+      if ((detail.reloadOpenEditor || !collaboration) && matched.content) {
+        applyExternalSyncedDoc(matched);
+      }
+    };
+
+    window.addEventListener(AGENT_BACKEND_SYNCED_EVENT, onBackendSynced);
+    return () => {
+      window.removeEventListener(AGENT_BACKEND_SYNCED_EVENT, onBackendSynced);
+    };
+  }, [docId, doc?.backendUuid, doc?.slug, collaboration, applyExternalSyncedDoc]);
 
   function handleCopyLink() {
     navigator.clipboard.writeText(window.location.href);
@@ -440,7 +1001,7 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
     });
     if ("data" in result && result.data?.id) {
       if (panelMode) {
-        openPanel(PANEL_TYPES.DOC_EDITOR, { id: result.data.id }, { title: result.data.title ?? "Document" });
+        openPanel(PANEL_TYPES.DOC_EDITOR, { id: result.data.id }, { title: result.data.title || "Untitled", singleton: true });
       } else {
         navigate(`/docs/${result.data.id}`);
       }
@@ -615,7 +1176,16 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           isRightPanelOpen={isRightPanelOpen}
           settings={editorSettings}
           saveStatus={saveStatus}
+          persistenceState={persistenceState}
+          justSaved={justSaved}
+          saveError={lastError}
+          lastSavedLocalAt={lastSavedLocalAt}
+          lastSyncedRemoteAt={lastSyncedRemoteAt}
+          isDraft={isDraft}
           isDirty={isDirty}
+          isSyncedToServer={isSyncedToServer}
+          collaborators={collaboration?.collaborators}
+          isCollabConnected={collaboration?.isConnected}
           onBack={handleBack}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -647,14 +1217,23 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           remoteUpdated={remoteUpdated}
           onPull={handlePullGit}
           onResolveConflict={() => setShowConflictModal(true)}
+          onCheckGitStatus={hasGit ? handleManualCheckGitStatus : undefined}
+          isCheckingGit={isCheckingGit}
           onDuplicate={handleDuplicate}
           onImport={() => setImportModalOpen(true)}
           onExport={() => setExportModalOpen(true)}
+          onRestoreFromServer={handleRestoreFromServer}
+          isRestoringFromServer={isRestoringFromServer}
+          hasServerDiff={hasServerDiff}
+          onOpenSyncMerge={handleOpenSyncMerge}
+          onDismissServerDiff={dismissSyncConflict}
         />
       )}
 
       <div className="doc-editor-content">
-        {effectivelyLoading ? <Loading label="Đang tải tài liệu…" /> : (
+        {pageLoading ? (
+          <Loading label="Đang tải tài liệu…" />
+        ) : (
           <>
             <div className="doc-editor-editor-area" ref={editorAreaRef} style={{ position: "relative" }}>
               {findReplace.isOpen && (
@@ -680,11 +1259,35 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
                 />
               )}
               <DocEditorBody
-                key={docId}
+                key={`${docId}-${collaboration ? "collab" : "solo"}`}
                 docId={docId}
-                initialBlocks={initialBlocks as any}
+                initialBlocks={
+                  collaboration && editorRef.current?.document?.length
+                    ? editorRef.current.document
+                    : (initialBlocks as any)
+                }
                 onBlocksChange={handleBlocksChange}
                 onEditorReady={handleEditorReady}
+                onAskAI={({ blockId, language, code }) => {
+                  useAgentStore.getState().requestAskAI({
+                    id: `askai-${blockId}`,
+                    prompt: `Review and explain or improve this ${language || "code"} block from "${doc?.title || `Doc #${docId}`}":\n\n\`\`\`${language || "text"}\n${code}\n\`\`\``,
+                    scenarioHint: "fullstack",
+                    sourceView: "doc",
+                    autoSubmit: false,
+                    contextItems: [
+                      {
+                        id: `doc-block-${docId}-${blockId}`,
+                        kind: "doc",
+                        title: `${doc?.title || `Doc #${docId}`} (${language || "code"})`,
+                        excerpt: code.slice(0, 280),
+                        language,
+                        sourceId: docId,
+                      },
+                    ],
+                  });
+                }}
+                collaboration={collaboration}
               />
             </div>
 
@@ -693,7 +1296,6 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
                 doc={doc}
                 editor={editor}
                 onMetadataChange={handleMetadataChange}
-                onSeriesIdChange={handleSeriesIdChange}
                 activeTab={rightPanelTab}
                 settings={editorSettings}
                 onSettingsChange={handleSettingsChange}
@@ -734,9 +1336,29 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
       />
       {showConflictModal && (
         <GitConflictModal
+          initialConflict={conflictSnapshot}
+          onResolved={async (result: GitConflictResolvedResult) => {
+            if (result.filePath !== gitFilePath) return;
+            if (result.resolvedContent) {
+              await applyGitContentToEditor(result.resolvedContent, "áp dụng bản gộp xung đột");
+            } else if (result.strategy === "theirs") {
+              try {
+                const fileRes = await dispatch(
+                  githubApi.endpoints.getGitFile.initiate(gitFilePath, { forceRefetch: true })
+                ).unwrap();
+                if (fileRes?.content) {
+                  await applyGitContentToEditor(fileRes.content, "lấy bản Remote từ Git");
+                }
+              } catch (e) {
+                console.warn("[DocEditor] Failed to load theirs after conflict resolution:", e);
+              }
+            }
+            setConflictSnapshot(null);
+            await checkCurrentFileStatus(undefined, undefined, { fetchRemote: false });
+          }}
           onClose={() => {
             setShowConflictModal(false);
-            checkCurrentFileStatus();
+            void checkCurrentFileStatus(undefined, undefined, { fetchRemote: false });
           }}
         />
       )}

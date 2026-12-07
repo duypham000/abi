@@ -11,7 +11,6 @@
 import type { SidebarKey } from "@/presentation/store/appSlice";
 import { FeaturesPanel } from "./FeaturesPanel";
 import { DocsPanel } from "./DocsPanel";
-import { SeriesPanel } from "./SeriesPanel";
 import { DemoPanel } from "./DemoPanel";
 import { GitPanel } from "./GitPanel";
 import "./WorkspaceSidebar.scss";
@@ -25,7 +24,6 @@ export function WorkspaceSidebar({ activeSidebar }: { activeSidebar: SidebarKey 
       <div className="workspace-sidebar__inner">
         {activeSidebar === "features" && <FeaturesPanel />}
         {activeSidebar === "docs"     && <DocsPanel />}
-        {activeSidebar === "series"   && <SeriesPanel />}
         {activeSidebar === "git"      && <GitPanel />}
         {activeSidebar === "demo"     && <DemoPanel />}
       </div>

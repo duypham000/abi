@@ -56,6 +56,9 @@ export const PANEL_ABBR: Partial<Record<PanelType, string>> = {
   [PANEL_TYPES.CANVAS_EDITOR]:"CE",
   [PANEL_TYPES.SETTINGS]:     "ST",
   [PANEL_TYPES.SEARCH]:       "SR",
+  [PANEL_TYPES.TRANSLATE]:    "TR",
+  [PANEL_TYPES.AGENT]:        "AI",
+  [PANEL_TYPES.WORKFLOW]:     "WF",
 };
 
 // ── Panel type → emoji icon (kept for tooltip text fallback) ─────────────
@@ -68,9 +71,39 @@ const PANEL_ICONS: Partial<Record<PanelType, string>> = {
   [PANEL_TYPES.CANVAS_EDITOR]:"🖌️",
   [PANEL_TYPES.SETTINGS]:     "⚙️",
   [PANEL_TYPES.SEARCH]:       "🔍",
+  [PANEL_TYPES.TRANSLATE]:    "🌐",
+  [PANEL_TYPES.AGENT]:        "✨",
+  [PANEL_TYPES.WORKFLOW]:     "🔀",
 };
 
 // ── Tab / header DOM extensions ────────────────────────────────────────────
+
+export function ensureTabIconAndTooltip(
+  tab: { element: HTMLElement; titleElement: HTMLElement },
+  componentType: string,
+  plainTitle?: string
+) {
+  const icon = PANEL_ICONS[componentType as PanelType];
+  if (!tab.titleElement.querySelector(".gl-tab-icon")) {
+    const iconSpan = document.createElement("span");
+    iconSpan.className = "gl-tab-icon";
+    iconSpan.textContent = icon ?? "📄";
+    tab.titleElement.prepend(iconSpan);
+  }
+
+  tab.element.removeAttribute("title");
+  let tooltip = tab.element.querySelector(".gl-tooltip") as HTMLElement | null;
+  if (!tooltip) {
+    tooltip = document.createElement("div");
+    tooltip.className = "gl-tooltip";
+    tab.element.appendChild(tooltip);
+  }
+  const resolvedText =
+    plainTitle ??
+    tab.titleElement.textContent?.replace(icon ?? "", "").trim() ??
+    "";
+  tooltip.textContent = resolvedText;
+}
 
 /** Called from bindComponentEvent via requestAnimationFrame — GL has fully
  *  set up the Tab by the time this runs. */
@@ -93,23 +126,8 @@ export function setupTabExtension(
   // ── data-panel-type on the tab element for CSS badge colour selectors ─
   tab.element.dataset.panelType = componentType;
 
-  // ── Extending Tabs: inject panel-type icon badge before the title ─────
-  const icon = PANEL_ICONS[componentType as PanelType];
-  if (!tab.titleElement.querySelector(".gl-tab-icon")) {
-    const iconSpan = document.createElement("span");
-    iconSpan.className = "gl-tab-icon";
-    iconSpan.textContent = icon ?? "📄";
-    tab.titleElement.prepend(iconSpan);
-  }
-
-  // ── Custom Tooltips: replace browser title attr with CSS tooltip ──────
-  tab.element.removeAttribute("title");
-  if (!tab.element.querySelector(".gl-tooltip")) {
-    const tooltip = document.createElement("div");
-    tooltip.className = "gl-tooltip";
-    tooltip.textContent = tab.titleElement.textContent?.replace(icon ?? "", "").trim() ?? "";
-    tab.element.appendChild(tooltip);
-  }
+  // ── Extending Tabs + Custom Tooltips ──────────────────────────────────
+  ensureTabIconAndTooltip(tab, componentType);
 
   // ── Shared close logic (used by button click + middle-click) ────────────
   const confirmAndClose = () => {

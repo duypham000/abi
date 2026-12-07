@@ -28,7 +28,8 @@ export function createRevisionCallback({ baseUrl, sharedSecret, keyframeInterval
 
     // 1. Fetch the current head (throttle + keyframe decision inputs).
     const headRes = await fetch(`${base}/yjs/internal/docs/${docId}/revisions/head`, {
-      headers: { Authorization: authHeader }
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(10_000)
     })
     let head = null
     if (headRes.status === 200) {
@@ -51,11 +52,17 @@ export function createRevisionCallback({ baseUrl, sharedSecret, keyframeInterval
     } else {
       const prevSV = fromBase64(head.stateVector)
       const delta = Y.encodeStateAsUpdateV2(ydoc, prevSV)
-      const full = Y.encodeStateAsUpdateV2(ydoc)
-      // Degenerate delta (≥ 90% of full) → just store a keyframe instead.
-      if (delta.length >= full.length * 0.9) {
-        blob = full
-        keyframe = true
+      // Avoid encoding full state on small deltas; only check 90% threshold for larger deltas.
+      if (delta.length > 4096) {
+        const full = Y.encodeStateAsUpdateV2(ydoc)
+        if (delta.length >= full.length * 0.9) {
+          blob = full
+          keyframe = true
+        } else {
+          blob = delta
+          keyframe = false
+          baseVersion = head.versionNumber
+        }
       } else {
         blob = delta
         keyframe = false
@@ -75,7 +82,8 @@ export function createRevisionCallback({ baseUrl, sharedSecret, keyframeInterval
     const res = await fetch(`${base}/yjs/internal/docs/${docId}/revisions`, {
       method: 'POST',
       headers,
-      body: blob
+      body: blob,
+      signal: AbortSignal.timeout(10_000)
     })
     if (res.status !== 201 && res.status !== 204) {
       console.error(`[revisions] append ${room} failed: ${res.status} ${res.statusText}`)

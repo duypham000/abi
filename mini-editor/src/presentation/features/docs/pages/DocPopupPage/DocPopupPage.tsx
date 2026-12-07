@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { useSelector } from "react-redux";
 import { message, Drawer } from "antd";
-import type { RootState } from "@/presentation/store";
-import { useDeleteDocMutation, useCreateDocMutation } from "@/infrastructure/api/docsApi";
+import { useDeleteDocMutation, useCreateDocMutation, useRestoreDocsFromServerMutation, type DeleteScope } from "@/infrastructure/api/docsApi";
 import { openInMainWindow } from "@/presentation/hooks/useOpenInMainWindow";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
 import { parseDocMetadata } from "@/core/interfaces/docs";
@@ -41,16 +39,15 @@ function parseInitialBlocks(content: string | null | undefined): unknown[] {
 }
 
 export default function DocPopupPage() {
-  const { id, localId } = useParams<{ id?: string; localId?: string }>();
-    const isDraftMode = !!localId;
-  const docId = isDraftMode ? -1 : Number(id);
+  const { id } = useParams<{ id?: string }>();
+  const docId = Number(id);
   const [isMini, setIsMini] = useState(false);
-
-  const isDirty = useSelector((state: RootState) => state.docs.isDirty);
 
   const [editorSettings, setEditorSettings] = usePersistedState<PopupEditorSettings>("popup-editor-settings", DEFAULT_POPUP_SETTINGS);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [editor, setEditor] = useState<any | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const editorRef = useRef<any>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
@@ -67,24 +64,38 @@ export default function DocPopupPage() {
     isLoading,
     isFetching,
     saveStatus,
+    persistenceState,
+    isDirty,
+    justSaved,
+    lastError,
+    lastSavedLocalAt,
+    lastSyncedRemoteAt,
+    isDraft,
     handleBlocksChange,
     handleTitleChange,
     handleMetadataChange,
     triggerSave,
     runWithSaveStatus,
-  } = useDocEditor(docId);
+    applyExternalSyncedDoc,
+  } = useDocEditor(docId, { editorRef, autoSave: editorSettings.autoSave });
   // Wait for the first fresh server round-trip before showing the editor (avoids
   // mounting with stale RTK Query cache data that hasn't been refreshed yet).
-  const initialFetchDoneRef = useRef(false);
-  if (doc && !isFetching) initialFetchDoneRef.current = true;
-  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current);
+  const initialFetchDoneRef = useRef<{ docId: number; done: boolean }>({ docId, done: false });
+  if (initialFetchDoneRef.current.docId !== docId) {
+    initialFetchDoneRef.current = { docId, done: false };
+  }
+  if (doc && !isFetching) {
+    initialFetchDoneRef.current.done = true;
+  }
+  const effectivelyLoading = isLoading || (isFetching && !initialFetchDoneRef.current.done);
 
   const [deleteDoc] = useDeleteDocMutation();
   const [createDoc] = useCreateDocMutation();
+  const [restoreDocsFromServer, { isLoading: isRestoringFromServer }] = useRestoreDocsFromServerMutation();
 
   const docMeta = useMemo(() => parseDocMetadata(doc?.metadata ?? null), [doc?.metadata]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id]) as any[];
+  const initialBlocks = useMemo(() => parseInitialBlocks(doc?.content), [doc?.id, doc?.content]) as any[];
 
   // Set window min size on mount
   useEffect(() => {
@@ -163,11 +174,25 @@ export default function DocPopupPage() {
     editor.focus?.();
   }
 
-  async function handleDelete() {
-    await deleteDoc(docId);
+  async function handleDelete(scope: DeleteScope = "server") {
+    await deleteDoc({ id: docId, scope });
     if (isTauri()) {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       await getCurrentWindow().close();
+    }
+  }
+
+  async function handleRestoreFromServer() {
+    try {
+      const res = await restoreDocsFromServer({ ids: [docId] }).unwrap();
+      if (res.restored.length > 0) {
+        applyExternalSyncedDoc(res.restored[0]);
+        message.success("Đã khôi phục tài liệu từ Server!");
+      } else {
+        message.warning("Không tìm thấy bản lưu của tài liệu này trên Server.");
+      }
+    } catch (err: any) {
+      message.error(err?.data?.message || "Khôi phục từ Server thất bại");
     }
   }
 
@@ -179,9 +204,7 @@ export default function DocPopupPage() {
   function handleOpenInNewTab() {
     if (isTauri()) {
       // Bring main window forward and open this doc as a GL panel there
-      const panelType = isDraftMode ? PANEL_TYPES.DOC_EDITOR : PANEL_TYPES.DOC_EDITOR;
-      const state = isDraftMode ? { localId } : { id: docId };
-      openInMainWindow(panelType, state as Record<string, unknown>, doc?.title ?? undefined);
+      openInMainWindow(PANEL_TYPES.DOC_EDITOR, { id: docId } as Record<string, unknown>, doc?.title ?? undefined);
     } else {
       window.open(window.location.href, "_blank");
     }
@@ -395,9 +418,14 @@ export default function DocPopupPage() {
       <DocPopupAppBar
         docTitle={doc?.title ?? ""}
         isMini={isMini}
-        isDraft={false}
         onToggleMini={() => setIsMini((p) => !p)}
         saveStatus={saveStatus}
+        persistenceState={persistenceState}
+        justSaved={justSaved}
+        saveError={lastError}
+        lastSavedLocalAt={lastSavedLocalAt}
+        lastSyncedRemoteAt={lastSyncedRemoteAt}
+        isDraft={isDraft}
         isDirty={isDirty}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -423,6 +451,8 @@ export default function DocPopupPage() {
         onDuplicate={handleDuplicate}
         onImport={() => setImportModalOpen(true)}
         onExport={() => setExportModalOpen(true)}
+        onRestoreFromServer={handleRestoreFromServer}
+        isRestoringFromServer={isRestoringFromServer}
       />
 
       {!isMini && (
@@ -439,7 +469,7 @@ export default function DocPopupPage() {
                   docId={docId}
                   initialBlocks={initialBlocks}
                   onBlocksChange={handleBlocksChange}
-                  onEditorReady={(e) => { setEditor(e); }}
+                  onEditorReady={(e) => { setEditor(e); editorRef.current = e; }}
                 />
               </div>
 

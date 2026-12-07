@@ -36,6 +36,22 @@
   margin: 0;
 }
 
+.canvas-editor-title-input {
+  flex: 1;
+  min-width: 140px;
+  max-width: 420px;
+  font-size: 1rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: inherit;
+
+  &:hover,
+  &:focus {
+    background: var(--hover-bg, rgba(0, 0, 0, 0.04));
+  }
+}
+
 .canvas-editor-header-right {
   display: flex;
   align-items: center;

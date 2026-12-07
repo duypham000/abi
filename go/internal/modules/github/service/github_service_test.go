@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	gitConfig "github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"gorm.io/gorm"
 )
@@ -557,6 +558,201 @@ func TestRepoLockManager_Concurrency(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestCheckFileStatus_ThreeWayDetection(t *testing.T) {
+	ctx := context.Background()
+	mockRepo := newMockAccountRepo()
+	wsRoot := t.TempDir()
+
+	// Create a bare remote repo
+	bareDir := t.TempDir()
+	_, err := git.PlainInit(bareDir, true)
+	if err != nil {
+		t.Fatalf("PlainInit bare failed: %v", err)
+	}
+
+	// Clone/init local workspace repo for user-1
+	userWs := filepath.Join(wsRoot, "user-1", "octocat_test-repo")
+	r, err := git.PlainInit(userWs, false)
+	if err != nil {
+		t.Fatalf("PlainInit local failed: %v", err)
+	}
+	_, err = r.CreateRemote(&gitConfig.RemoteConfig{
+		Name: "origin",
+		URLs: []string{bareDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateRemote failed: %v", err)
+	}
+
+	docRel := "docs/doc-101.json"
+	docPath := filepath.Join(userWs, "docs", "doc-101.json")
+	_ = os.MkdirAll(filepath.Dir(docPath), 0755)
+	baseJSON := `{"id":101,"title":"Base Title","content":[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"hello"}]}]}`
+	_ = os.WriteFile(docPath, []byte(baseJSON+"\n"), 0644)
+
+	wt, _ := r.Worktree()
+	_, _ = wt.Add(docRel)
+	baseHash, err := wt.Commit("base commit", &git.CommitOptions{
+		Author: &object.Signature{Name: "tester", Email: "test@tomo.app", When: time.Now()},
+	})
+	if err != nil {
+		t.Fatalf("base commit failed: %v", err)
+	}
+	_ = r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("main"), baseHash))
+	_ = r.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("main")))
+	_ = r.Push(&git.PushOptions{RemoteName: "origin"})
+
+	// Save account pointing to userWs
+	_ = mockRepo.Save(&domain.GithubAccount{
+		UserID:           "user-1",
+		Username:         "octocat",
+		ActiveRepoOwner:  "octocat",
+		ActiveRepoName:   "test-repo",
+		ActiveRepoBranch: "main",
+		WorkspacePath:    userWs,
+	})
+	svc := service.NewGitHubService(mockRepo, "https://api.github.com", wsRoot, 24)
+
+	// 1. Clean (same content as base/HEAD, ignoring saved_at)
+	cleanPayload := `{"id":101,"title":"Base Title","saved_at":"2026-12-04T00:00:00Z","content":[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"hello"}]}]}`
+	resClean, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath: docRel,
+		Content:  cleanPayload,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus clean failed: %v", err)
+	}
+	if resClean.Status != "clean" || resClean.HasConflict || resClean.HasChanges {
+		t.Errorf("Expected clean status, got %+v", resClean)
+	}
+
+	// 2. Modified (only local changed)
+	localModJSON := `{"id":101,"title":"Local Title","content":[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"hello local"}]}]}`
+	resMod, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath: docRel,
+		Content:  localModJSON,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus modified failed: %v", err)
+	}
+	if resMod.Status != "modified" || !resMod.HasChanges || resMod.HasConflict {
+		t.Errorf("Expected modified status, got %+v", resMod)
+	}
+
+	// Simulate another client pushing a remote commit to bareDir
+	otherDir := t.TempDir()
+	otherRepo, err := git.PlainClone(otherDir, false, &git.CloneOptions{
+		URL:           bareDir,
+		ReferenceName: plumbing.NewBranchReferenceName("main"),
+		SingleBranch:  true,
+	})
+	if err != nil {
+		t.Fatalf("clone bare failed: %v", err)
+	}
+	remoteModJSON := `{"id":101,"title":"Remote Title","content":[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"hello remote"}]}]}`
+	_ = os.WriteFile(filepath.Join(otherDir, "docs", "doc-101.json"), []byte(remoteModJSON+"\n"), 0644)
+	otherWt, _ := otherRepo.Worktree()
+	_, _ = otherWt.Add(docRel)
+	_, err = otherWt.Commit("remote update", &git.CommitOptions{
+		Author: &object.Signature{Name: "other", Email: "other@tomo.app", When: time.Now()},
+	})
+	if err != nil {
+		t.Fatalf("remote commit failed: %v", err)
+	}
+	if err := otherRepo.Push(&git.PushOptions{RemoteName: "origin"}); err != nil {
+		t.Fatalf("remote push failed: %v", err)
+	}
+
+	// 3. Behind (remote changed, local unchanged) with FetchRemote=true
+	resBehind, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath:    docRel,
+		Content:     baseJSON,
+		FetchRemote: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus behind failed: %v", err)
+	}
+	if resBehind.Status != "behind" || !resBehind.RemoteUpdated || resBehind.HasConflict {
+		t.Errorf("Expected behind status, got %+v", resBehind)
+	}
+
+	// 4. Conflict (both local and remote changed differently from base)
+	resConflict, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath: docRel,
+		Content:  localModJSON,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus conflict failed: %v", err)
+	}
+	if resConflict.Status != "conflict" || !resConflict.HasConflict {
+		t.Errorf("Expected conflict status, got %+v", resConflict)
+	}
+	if resConflict.BaseContent == "" || resConflict.OursContent == "" || resConflict.TheirsContent == "" {
+		t.Errorf("Expected 3-way contents populated on conflict, got base=%q ours=%q theirs=%q",
+			resConflict.BaseContent, resConflict.OursContent, resConflict.TheirsContent)
+	}
+
+	// 5. Same change on both local and remote -> no conflict
+	resSame, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath: docRel,
+		Content:  remoteModJSON,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus same-change failed: %v", err)
+	}
+	if resSame.HasConflict {
+		t.Errorf("Expected no conflict when local matches remote, got %+v", resSame)
+	}
+
+	// 6. ResolveConflict with camelCase fields + manual strategy
+	mergedPayload := `{"id":101,"title":"Merged Title","content":[]}`
+	resolveReq := dto.ResolveConflictRequest{
+		FilePathCamel: docRel,
+		Strategy:      domain.ResolutionManual,
+		ManualContent: mergedPayload,
+	}
+	resolveRes, err := svc.ResolveConflict(ctx, "user-1", resolveReq)
+	if err != nil {
+		t.Fatalf("ResolveConflict failed: %v", err)
+	}
+	if !resolveRes.Resolved || resolveRes.FilePath != docRel {
+		t.Errorf("Unexpected resolveRes: %+v", resolveRes)
+	}
+
+	// 7. Post-resolution CheckFileStatus must be clean (no conflict loop)
+	resAfterResolve, err := svc.CheckFileStatus(ctx, "user-1", dto.CheckFileStatusRequest{
+		FilePath: docRel,
+		Content:  mergedPayload,
+	})
+	if err != nil {
+		t.Fatalf("CheckFileStatus after resolve failed: %v", err)
+	}
+	if resAfterResolve.Status != "clean" || resAfterResolve.HasConflict || resAfterResolve.RemoteUpdated {
+		t.Errorf("Expected clean status after resolve, got %+v", resAfterResolve)
+	}
+
+	// 8. ResolveConflict with strategy='ours' and live ResolvedContent writes live content to disk
+	liveOursPayload := `{"id":101,"title":"Live Ours Title","content":[]}`
+	resolveOursRes, err := svc.ResolveConflict(ctx, "user-1", dto.ResolveConflictRequest{
+		FilePath:        docRel,
+		Strategy:        domain.ResolutionOurs,
+		ResolvedContent: liveOursPayload,
+	})
+	if err != nil {
+		t.Fatalf("ResolveConflict (ours with live content) failed: %v", err)
+	}
+	if !resolveOursRes.Resolved {
+		t.Errorf("Expected resolved=true, got %+v", resolveOursRes)
+	}
+	diskBytes, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatalf("ReadFile after ours resolve failed: %v", err)
+	}
+	if string(diskBytes) != liveOursPayload+"\n" {
+		t.Errorf("Expected disk content %q, got %q", liveOursPayload+"\n", string(diskBytes))
+	}
 }
 
 func containsString(s, substr string) bool {

@@ -15,12 +15,9 @@ mini-editor/src-tauri/gen/schemas/
 *.dylib
 
 # Environment files
-.env
-.env.*
-.env.local
-.env.development
 .env.production
-!.env.example
+!mini-editor/.env.production
+!web/.env.production
 
 # Logs
 logs/

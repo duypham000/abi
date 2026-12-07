@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getGoAbsoluteApiBaseUrl, getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
 const isTauri = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -9,7 +10,8 @@ const TOKEN_KEY = "tomo_access_token";
 export async function getAccessToken(): Promise<string | null> {
   if (isTauri()) {
     try {
-      return await invoke<string | null>("auth_access_token");
+      const apiBase = getGoAbsoluteApiBaseUrl();
+      return await invoke<string | null>("auth_access_token", { apiBase });
     } catch (err) {
       console.warn("Tauri auth_access_token error:", err);
       return null;
@@ -31,15 +33,11 @@ export async function peekAccessToken(): Promise<string | null> {
 
 export async function login(identifier: string, password: string): Promise<string> {
   if (isTauri()) {
-    const apiBase =
-      (import.meta.env.TOMO_API_BASE as string | undefined) ||
-      (import.meta.env.VITE_GO_API_URL
-        ? `${(import.meta.env.VITE_GO_API_URL as string).replace(/\/+$/, "")}/v1`
-        : undefined);
+    const apiBase = getGoAbsoluteApiBaseUrl();
     return await invoke<string>("auth_login", { identifier, password, apiBase });
   }
 
-  const res = await fetch("/api/v1/auth/login", {
+  const res = await fetch(`${getGoApiBaseUrl()}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -79,7 +77,8 @@ export async function login(identifier: string, password: string): Promise<strin
 export async function logout(): Promise<void> {
   if (isTauri()) {
     try {
-      await invoke("auth_logout");
+      const apiBase = getGoAbsoluteApiBaseUrl();
+      await invoke("auth_logout", { apiBase });
     } catch (err) {
       console.warn("Tauri auth_logout error:", err);
     }
@@ -87,7 +86,7 @@ export async function logout(): Promise<void> {
     const token = localStorage.getItem(TOKEN_KEY);
     if (token) {
       try {
-        await fetch("/api/v1/auth/logout", {
+        await fetch(`${getGoApiBaseUrl()}/auth/logout`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

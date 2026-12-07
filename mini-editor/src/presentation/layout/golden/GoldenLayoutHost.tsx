@@ -5,25 +5,28 @@
  * (a sibling of the GL host div) is inside the provider tree.
  */
 import { useCallback, lazy, Suspense, type RefObject, type ReactPortal } from "react";
-import type { ComponentItemConfig, ContentItem, ComponentItem } from "golden-layout";
+import type { ContentItem, ComponentItem } from "golden-layout";
 import { LayoutManager } from "golden-layout";
 import type { GoldenLayout } from "golden-layout";
 import type { OpenPanelOptions } from "./GoldenLayoutContext";
 import type { ComponentMap } from "./useGoldenLayoutSetup";
 import { PANEL_TITLES, PANEL_TYPES, type PanelState, type PanelType } from "./panelRegistry";
+import { ensureTabIconAndTooltip } from "./useGLExtensions";
+import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 
 // ── Lazy-loaded panel pages ───────────────────────────────────────────────
-const DashboardPage    = lazy(() => import("@/presentation/features/dashboard/pages/DashboardPage"));
-const DocsPage         = lazy(() => import("@/presentation/features/docs/pages/DocsPage"));
-const DocEditorPage    = lazy(() => import("@/presentation/features/docs/pages/DocEditorPage"));
-const CanvasListPage   = lazy(() => import("@/presentation/features/canvas/pages/CanvasListPage"));
-const CanvasEditorPage  = lazy(() => import("@/presentation/features/canvas/pages/CanvasEditorPage"));
-const SettingsPage     = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
+const DashboardPage = lazy(() => import("@/presentation/features/dashboard/pages/DashboardPage"));
+const FileListPage = lazy(() => import("@/presentation/features/files/pages/FileListPage/FileListPage"));
+const TrashPage = lazy(() => import("@/presentation/features/files/pages/TrashPage/TrashPage"));
+const DocEditorPage = lazy(() => import("@/presentation/features/docs/pages/DocEditorPage"));
+const DocSyncMergePage = lazy(() => import("@/presentation/features/docs/pages/DocSyncMergePage/DocSyncMergePage"));
+const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages/CanvasEditorPage"));
+const SettingsPage = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
 const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
-const TranslatePage     = lazy(() => import("@/presentation/features/translate/pages/TranslatePage"));
-const SeriesDetailPanel = lazy(() =>
-  import("@/presentation/features/series/pages/SeriesDetailPanel").then((m) => ({ default: m.SeriesDetailPanel }))
-);
+const TranslatePage = lazy(() => import("@/presentation/features/translate/pages/TranslatePage"));
+const AgentPanelPage = lazy(() => import("@/presentation/features/agent/pages/AgentPanelPage"));
+const AgentPlanPage = lazy(() => import("@/presentation/features/agent/pages/AgentPlanPage"));
+const WorkflowPanelPage = lazy(() => import("@/presentation/features/agent/pages/WorkflowPanelPage"));
 
 function PanelSuspense({ children }: { children: React.ReactNode }) {
   return (
@@ -35,15 +38,40 @@ function PanelSuspense({ children }: { children: React.ReactNode }) {
 
 // ── Component map: panel type → renderer ─────────────────────────────────
 export const componentMap: ComponentMap = {
-  [PANEL_TYPES.DASHBOARD]:     ()      => <PanelSuspense><DashboardPage panelMode /></PanelSuspense>,
-  [PANEL_TYPES.DOCS_LIST]:     ()      => <PanelSuspense><DocsPage panelMode /></PanelSuspense>,
-  [PANEL_TYPES.DOC_EDITOR]:    (state) => <PanelSuspense><DocEditorPage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
-  [PANEL_TYPES.CANVAS_LIST]:   ()      => <PanelSuspense><CanvasListPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.DASHBOARD]: () => <PanelSuspense><DashboardPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.FILES_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.TRASH]: () => <PanelSuspense><TrashPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.DOCS_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.DOC_EDITOR]: (state) => <PanelSuspense><DocEditorPage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
+  [PANEL_TYPES.DOC_SYNC_MERGE]: (state) => <PanelSuspense><DocSyncMergePage panelMode docIdProp={state.id as number | undefined} /></PanelSuspense>,
+  [PANEL_TYPES.CANVAS_LIST]: () => <PanelSuspense><FileListPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.CANVAS_EDITOR]: (state) => <PanelSuspense><CanvasEditorPage panelMode canvasIdProp={state.id as number | undefined} /></PanelSuspense>,
-  [PANEL_TYPES.SETTINGS]:      (state) => <PanelSuspense><SettingsPage panelMode initialSection={state.section as string | undefined} /></PanelSuspense>,
-  [PANEL_TYPES.SEARCH]:        ()      => <PanelSuspense><SearchOverlayPage panelMode /></PanelSuspense>,
-  [PANEL_TYPES.TRANSLATE]:     ()      => <PanelSuspense><TranslatePage panelMode /></PanelSuspense>,
-  [PANEL_TYPES.SERIES_DETAIL]: (state) => <PanelSuspense><SeriesDetailPanel panelMode seriesIdProp={state.id as number | undefined} /></PanelSuspense>,
+  [PANEL_TYPES.SETTINGS]: (state) => <PanelSuspense><SettingsPage panelMode initialSection={state.section as string | undefined} /></PanelSuspense>,
+  [PANEL_TYPES.SEARCH]: () => <PanelSuspense><SearchOverlayPage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.TRANSLATE]: () => <PanelSuspense><TranslatePage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.AGENT]: () => (
+    <PanelSuspense>
+      <AgentPanelPage
+        panelMode
+        presentationMode="tab"
+        onDockRight={() => useAgentStore.getState().setDockOpen(true)}
+      />
+    </PanelSuspense>
+  ),
+  [PANEL_TYPES.AGENT_PLAN]: (state) => (
+    <PanelSuspense>
+      <AgentPlanPage
+        panelMode
+        planIdProp={state.id as string | undefined}
+        initialEditOpen={Boolean(state.openEdit)}
+      />
+    </PanelSuspense>
+  ),
+  [PANEL_TYPES.WORKFLOW]: () => (
+    <PanelSuspense>
+      <WorkflowPanelPage panelMode />
+    </PanelSuspense>
+  ),
 };
 
 // ── Walk GL content tree to find ComponentItems ───────────────────────────
@@ -64,24 +92,24 @@ export function useOpenPanel(layout: GoldenLayout | null) {
 
       if (options.singleton !== false && layout.rootItem) {
         const existingId = state.id;
-                let found: ComponentItem | null = null;
+        let found: ComponentItem | null = null;
         walkComponents(layout.rootItem, (comp) => {
           if (found) return;
           const sameType = (comp.componentType as string) === type;
           const cs = comp.toConfig().componentState as Record<string, unknown> | undefined;
-          let sameId = false;
-          sameId = existingId == null || cs?.id === existingId;
+          const requiresId =
+            type === PANEL_TYPES.DOC_EDITOR ||
+            type === PANEL_TYPES.DOC_SYNC_MERGE ||
+            type === PANEL_TYPES.CANVAS_EDITOR ||
+            type === PANEL_TYPES.AGENT_PLAN;
+          const sameId =
+            existingId == null
+              ? !requiresId
+              : cs?.id === existingId || (cs?.id != null && String(cs.id) === String(existingId));
           if (sameType && sameId) found = comp;
         });
         if (found) { layout.focusComponent(found); return; }
       }
-
-      const itemConfig: ComponentItemConfig = {
-        type: "component",
-        componentType: type,
-        componentState: state as Record<string, unknown>,
-        title,
-      };
 
       const selectors: LayoutManager.LocationSelector[] = [
         { typeId: 1 as LayoutManager.LocationSelector.TypeId },
@@ -90,10 +118,62 @@ export function useOpenPanel(layout: GoldenLayout | null) {
         { typeId: 7 as LayoutManager.LocationSelector.TypeId },
       ];
 
+      let created: ComponentItem | undefined;
       try {
-        layout.addItemAtLocation(itemConfig, selectors);
+        created = layout.newComponentAtLocation(
+          type,
+          state as Record<string, unknown>,
+          title,
+          selectors
+        );
       } catch {
-        layout.addComponent(type, state as Record<string, unknown>, title);
+        created = layout.newComponent(type, state as Record<string, unknown>, title);
+      }
+      if (created) {
+        try {
+          layout.focusComponent(created);
+        } catch {
+          // ignore focus error
+        }
+      }
+    },
+    [layout]
+  );
+}
+
+export function useUpdatePanelTitle(layout: GoldenLayout | null) {
+  return useCallback(
+    (type: PanelType, stateMatch: PanelState, newTitle: string) => {
+      if (!layout || !layout.rootItem) return;
+      const targetId = stateMatch.id;
+      let changed = false;
+      walkComponents(layout.rootItem, (comp) => {
+        const sameType = (comp.componentType as string) === type;
+        if (!sameType) return;
+        const cs = comp.toConfig().componentState as Record<string, unknown> | undefined;
+        const sameId =
+          targetId == null ||
+          cs?.id === targetId ||
+          (cs?.id != null && String(cs.id) === String(targetId));
+        if (!sameId) return;
+
+        const resolvedTitle = newTitle || PANEL_TITLES[type] || "Untitled";
+        if (comp.title !== resolvedTitle) {
+          comp.setTitle(resolvedTitle);
+          changed = true;
+        }
+        const tab = (comp.container as unknown as { tab?: { element: HTMLElement; titleElement: HTMLElement } })?.tab;
+        if (tab?.titleElement && tab?.element) {
+          ensureTabIconAndTooltip(tab, type, resolvedTitle);
+        }
+      });
+
+      if (changed) {
+        try {
+          localStorage.setItem("tomo-gl-layout", JSON.stringify(layout.saveLayout()));
+        } catch {
+          /* ignore storage errors */
+        }
       }
     },
     [layout]

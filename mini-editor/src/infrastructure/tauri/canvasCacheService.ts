@@ -19,10 +19,14 @@ function parseOrHashId(localId: string, prefix: string): number {
 import type { CanvasDto, CanvasRequest } from "@/core/interfaces/canvas";
 import type { PageResult } from "@/infrastructure/api/baseApi";
 import { getDb, isTauri, now } from "./sqliteDb";
+import { computeCanvasHash } from "@/core/utils/contentHash";
+import { recordTombstones, hasTombstone } from "./tombstoneService";
 
 export interface LocalCanvas {
   local_id: string;
   backend_id: number | null;
+  backend_uuid?: string | null;
+  slug?: string | null;
   title: string;
   scene: string | null;
   metadata: string | null;
@@ -30,6 +34,8 @@ export interface LocalCanvas {
   last_synced: string | null;
   updated_at: string;
   deleted: number;
+  is_dirty: number;
+  content_hash?: string | null;
 }
 
 let _canvasSchemaInit: Promise<void> | null = null;
@@ -47,9 +53,15 @@ async function ensureCanvasSchema() {
       status      INTEGER NOT NULL DEFAULT 0,
       last_synced TEXT,
       updated_at  TEXT    NOT NULL,
-      deleted     INTEGER NOT NULL DEFAULT 0
+      deleted     INTEGER NOT NULL DEFAULT 0,
+      is_dirty    INTEGER NOT NULL DEFAULT 0,
+      content_hash TEXT
     )
   `);
+  try { await db.execute(`ALTER TABLE canvas ADD COLUMN is_dirty INTEGER NOT NULL DEFAULT 0`); } catch { /* already exists */ }
+  try { await db.execute(`ALTER TABLE canvas ADD COLUMN content_hash TEXT`); } catch { /* already exists */ }
+  try { await db.execute(`ALTER TABLE canvas ADD COLUMN backend_uuid TEXT`); } catch { /* already exists */ }
+  try { await db.execute(`ALTER TABLE canvas ADD COLUMN slug TEXT`); } catch { /* already exists */ }
 }
 
 async function canvasDb() {
@@ -71,6 +83,9 @@ function rowToCanvasDto(r: LocalCanvas): CanvasDto {
     status: (r.status as 0 | 1) ?? 0,
     lastSync: r.last_synced,
     createdBy: null,
+    backendUuid: r.backend_uuid ?? null,
+    slug: r.slug ?? null,
+    updatedAt: r.updated_at ?? null,
   };
 }
 
@@ -95,8 +110,8 @@ export async function getCanvasFromSqlite(id: number | string): Promise<CanvasDt
   const numId = typeof id === "number" ? id : Number(id);
   const strId = String(id);
   const rows: LocalCanvas[] = await db.select(
-    "SELECT * FROM canvas WHERE (backend_id = ? OR local_id = ? OR local_id = ?) AND deleted = 0 LIMIT 1",
-    [numId || -1, strId, `canvas-${strId}`]
+    "SELECT * FROM canvas WHERE (backend_id = ? OR backend_uuid = ? OR slug = ? OR local_id = ? OR local_id = ?) AND deleted = 0 LIMIT 1",
+    [numId || -1, strId, strId, strId, `canvas-${strId}`]
   );
   if (!rows.length) return null;
   return rowToCanvasDto(rows[0]);
@@ -117,12 +132,13 @@ export async function createCanvasInSqlite(req: CanvasRequest): Promise<CanvasDt
   const scene = req.scene ?? null;
   const metadata = req.metadata ?? null;
   const status = req.status ?? 0;
+  const hash = await computeCanvasHash({ title, scene, metadata });
 
   if (db) {
     await db.execute(
-      `INSERT INTO canvas (local_id, backend_id, title, scene, metadata, status, updated_at, deleted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-      [localId, nextId, title, scene, metadata, status, ts]
+      `INSERT INTO canvas (local_id, backend_id, title, scene, metadata, status, updated_at, deleted, is_dirty, content_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+      [localId, nextId, title, scene, metadata, status, ts, hash]
     );
   }
 
@@ -182,11 +198,126 @@ export async function deleteCanvasFromSqlite(id: number | string): Promise<void>
   const db = await canvasDb();
   if (!db) return;
   const numId = typeof id === "number" ? id : Number(id);
-  const strId = String(id);
-  await db.execute(
-    "UPDATE canvas SET deleted = 1, updated_at = ? WHERE backend_id = ? OR local_id = ? OR local_id = ?",
-    [now(), numId || -1, strId, `canvas-${strId}`]
+  const strId = String(id).trim();
+  const withPrefix = strId.startsWith("canvas-") ? strId : `canvas-${strId}`;
+  const effectiveNumId = Number.isFinite(numId) && numId > 0 ? numId : -1;
+
+  const rows: LocalCanvas[] = await db.select(
+    `SELECT local_id, backend_id, backend_uuid, slug FROM canvas
+     WHERE backend_id = ? OR backend_uuid = ? OR local_id = ? OR local_id = ? OR slug = ? OR slug = ?`,
+    [effectiveNumId, strId, strId, withPrefix, strId, withPrefix]
   );
+
+  const tombstoneKeys: Array<string | number | null | undefined> = [
+    id,
+    effectiveNumId > 0 ? effectiveNumId : null,
+    effectiveNumId > 0 ? `canvas-${effectiveNumId}` : null,
+    strId,
+    withPrefix,
+  ];
+  for (const row of rows) {
+    tombstoneKeys.push(row.local_id, row.backend_id, row.backend_uuid, row.slug);
+  }
+
+  await db.execute(
+    "UPDATE canvas SET deleted = 1, updated_at = ? WHERE backend_id = ? OR backend_uuid = ? OR local_id = ? OR local_id = ? OR slug = ? OR slug = ?",
+    [now(), effectiveNumId, strId, strId, withPrefix, strId, withPrefix]
+  );
+  await recordTombstones("canvas", tombstoneKeys);
+}
+
+/**
+ * Restore or upsert a canvas fetched from Server/Git into SQLite (including clearing deleted=1).
+ */
+export async function upsertCanvasFromServerInSqlite(
+  id: number,
+  req: CanvasRequest,
+  opts?: { ignoreTombstone?: boolean }
+): Promise<CanvasDto | null> {
+  const db = await canvasDb();
+  const ts = now();
+  const strId = String(id);
+  const localId = `canvas-${id}`;
+  const title = req.title || "Untitled Canvas";
+  const scene = req.scene ?? null;
+  const metadata = req.metadata ?? null;
+  const status = req.status ?? 1;
+  const lastSynced = req.lastSync ?? ts;
+  const backendUuid = req.backendUuid ?? null;
+  const slug = req.slug ?? null;
+
+  if (!opts?.ignoreTombstone) {
+    const isDeletedLocally = await hasTombstone("canvas", [
+      id,
+      localId,
+      backendUuid,
+      slug,
+    ]);
+    if (isDeletedLocally) {
+      return null;
+    }
+  }
+  const hash = await computeCanvasHash({ title, scene, metadata });
+
+  if (db) {
+    const existing: LocalCanvas[] = await db.select(
+      `SELECT * FROM canvas
+       WHERE (? != '' AND backend_uuid = ?)
+          OR (? != '' AND slug = ?)
+          OR backend_id = ?
+          OR local_id = ?
+          OR local_id = ?
+       LIMIT 1`,
+      [backendUuid ?? "", backendUuid ?? "", slug ?? "", slug ?? "", id, strId, localId]
+    );
+    if (existing.length > 0) {
+      await db.execute(
+        `UPDATE canvas SET
+           title = ?,
+           scene = ?,
+           metadata = ?,
+           status = ?,
+           last_synced = ?,
+           updated_at = ?,
+           deleted = 0,
+           is_dirty = 0,
+           content_hash = ?,
+           backend_uuid = COALESCE(?, backend_uuid),
+           slug = COALESCE(?, slug)
+         WHERE local_id = ?`,
+        [title, scene, metadata, status, lastSynced, ts, hash, backendUuid, slug, existing[0].local_id]
+      );
+      return {
+        id: existing[0].backend_id ?? id,
+        title,
+        scene,
+        metadata,
+        status: (status as 0 | 1) ?? 1,
+        lastSync: lastSynced,
+        createdBy: null,
+        backendUuid: backendUuid ?? existing[0].backend_uuid ?? null,
+        slug: slug ?? existing[0].slug ?? null,
+      };
+    } else {
+      await db.execute(
+        `INSERT INTO canvas (local_id, backend_id, backend_uuid, slug, title, scene, metadata, status, last_synced, updated_at, deleted, is_dirty, content_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+        [localId, id, backendUuid, slug, title, scene, metadata, status, lastSynced, ts, hash]
+      );
+    }
+  }
+
+  return {
+    id,
+    title,
+    scene,
+    metadata,
+    status: (status as 0 | 1) ?? 1,
+    lastSync: lastSynced,
+    createdBy: null,
+    backendUuid,
+    slug,
+  };
 }
 
 export async function searchCanvasFromSqlite(q: string): Promise<CanvasDto[]> {

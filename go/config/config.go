@@ -10,32 +10,44 @@ import (
 )
 
 type Config struct {
-	Environment        string
-	ServerPort         string
-	DBDriver           string // "sqlite" or "postgres"
-	DBDsn              string
-	JWTSecret          string
-	JWTAccessTTL       time.Duration
-	JWTRefreshTTL      time.Duration
-	YjsSecret          string
-	CORSAllowedOrigins []string
-	GitHubAPIBaseURL   string
-	CacheTTLHours      int
-	WorkspaceRoot      string
+	Environment          string
+	ServerPort           string
+	DBDriver             string // "sqlite" or "postgres"
+	DBDsn                string
+	JWTSecret            string
+	JWTAccessTTL         time.Duration
+	JWTRefreshTTL        time.Duration
+	YjsSecret            string
+	CORSAllowedOrigins   []string
+	GitHubAPIBaseURL     string
+	CacheTTLHours        int
+	WorkspaceRoot        string
+	NodeWsURL            string
+	GemOpsBaseURL        string
+	GemOpsSocketPath     string
+	GemOpsAuthToken      string
+	GemOpsBasicUser      string
+	GemOpsBasicPass      string
+	GemOpsDefaultHarness string
+	GemOpsTurnTimeout    time.Duration
 }
 
 func LoadConfig() *Config {
 	// Attempt loading .env files in priority order
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
 	envFile := getEnv("ENV_FILE", "")
 	if envFile != "" {
 		_ = loadDotEnv(envFile)
+	} else if appEnv == "production" {
+		_ = loadDotEnv(".env.production")
+		_ = loadDotEnv(".env")
 	} else {
-		// Load .env or .env.local if present
+		// Load .env.local and .env in non-production environments
 		_ = loadDotEnv(".env.local")
 		_ = loadDotEnv(".env")
 	}
 
-	appEnv := getEnv("APP_ENV", "development")
+	appEnv = getEnv("APP_ENV", "development")
 	if appEnv == "production" {
 		_ = loadDotEnv(".env.production")
 	}
@@ -46,19 +58,32 @@ func LoadConfig() *Config {
 		corsOrigins[i] = strings.TrimSpace(corsOrigins[i])
 	}
 
+	nodeWsUrl := getEnv("NODE_WS_URL", getEnv("VITE_NODE_WS_URL", "ws://127.0.0.1:1234"))
+	if !strings.HasSuffix(nodeWsUrl, "/ws/yjs") {
+		nodeWsUrl = strings.TrimRight(nodeWsUrl, "/") + "/ws/yjs"
+	}
+
 	return &Config{
-		Environment:        appEnv,
-		ServerPort:         getEnv("SERVER_PORT", "8080"),
-		DBDriver:           getEnv("DB_DRIVER", "sqlite"),
-		DBDsn:              getEnv("DB_DSN", "tomo_dev.db"),
-		JWTSecret:          getEnv("JWT_SECRET", "dev-secret-key-tomo-2026"),
-		JWTAccessTTL:       time.Duration(getEnvAsInt("JWT_ACCESS_TTL_MINUTES", 60)) * time.Minute,
-		JWTRefreshTTL:      time.Duration(getEnvAsInt("JWT_REFRESH_TTL_DAYS", 7)) * 24 * time.Hour,
-		YjsSecret:          getEnv("YJS_SECRET", "dev-yjs-token-secret-tomo"),
-		CORSAllowedOrigins: corsOrigins,
-		GitHubAPIBaseURL:   getEnv("GITHUB_API_BASE_URL", "https://api.github.com"),
-		CacheTTLHours:      getEnvAsInt("CACHE_TTL_HOURS", 24),
-		WorkspaceRoot:      getEnv("WORKSPACE_ROOT", "./data/workspaces"),
+		Environment:          appEnv,
+		ServerPort:           getEnv("SERVER_PORT", "8080"),
+		DBDriver:             getEnv("DB_DRIVER", "sqlite"),
+		DBDsn:                getEnv("DB_DSN", "tomo_dev.db"),
+		JWTSecret:            getEnv("JWT_SECRET", "dev-secret-key-tomo-2026"),
+		JWTAccessTTL:         time.Duration(getEnvAsInt("JWT_ACCESS_TTL_MINUTES", 60)) * time.Minute,
+		JWTRefreshTTL:        time.Duration(getEnvAsInt("JWT_REFRESH_TTL_DAYS", 7)) * 24 * time.Hour,
+		YjsSecret:            getEnv("YJS_SECRET", "dev-yjs-token-secret-tomo"),
+		CORSAllowedOrigins:   corsOrigins,
+		GitHubAPIBaseURL:     getEnv("GITHUB_API_BASE_URL", "https://api.github.com"),
+		CacheTTLHours:        getEnvAsInt("CACHE_TTL_HOURS", 24),
+		WorkspaceRoot:        getEnv("WORKSPACE_ROOT", "./data/workspaces"),
+		NodeWsURL:            nodeWsUrl,
+		GemOpsBaseURL:        getEnv("GEMOPS_BASE_URL", getEnv("AGENT_TCP_URL", "http://127.0.0.1:9090")),
+		GemOpsSocketPath:     getEnv("GEMOPS_SOCKET_PATH", getEnv("AGENT_SOCKET_PATH", "/run/agent/agent.sock")),
+		GemOpsAuthToken:      getEnv("GEMOPS_AUTH_TOKEN", getEnv("WEB_AUTH_TOKEN", "")),
+		GemOpsBasicUser:      getEnv("GEMOPS_BASIC_USER", getEnv("WEB_BASIC_USER", "")),
+		GemOpsBasicPass:      getEnv("GEMOPS_BASIC_PASS", getEnv("WEB_BASIC_PASS", "")),
+		GemOpsDefaultHarness: getEnv("GEMOPS_DEFAULT_HARNESS", ""),
+		GemOpsTurnTimeout:    time.Duration(getEnvAsInt("GEMOPS_TURN_TIMEOUT_SEC", 300)) * time.Second,
 	}
 }
 
@@ -95,6 +120,7 @@ func loadDotEnv(filepath string) error {
 		if len(parts) == 2 {
 			key := strings.TrimSpace(parts[0])
 			val := strings.TrimSpace(parts[1])
+			val = stripUnquotedComment(val)
 			val = strings.Trim(val, `"'`)
 			if _, exists := os.LookupEnv(key); !exists {
 				_ = os.Setenv(key, val)
@@ -103,6 +129,19 @@ func loadDotEnv(filepath string) error {
 	}
 	log.Printf("Loaded environment settings from %s", resolvedPath)
 	return nil
+}
+
+func stripUnquotedComment(val string) string {
+	if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+		return val
+	}
+	if idx := strings.Index(val, " #"); idx >= 0 {
+		return strings.TrimSpace(val[:idx])
+	}
+	if idx := strings.Index(val, "\t#"); idx >= 0 {
+		return strings.TrimSpace(val[:idx])
+	}
+	return val
 }
 
 func getEnv(key, fallback string) string {

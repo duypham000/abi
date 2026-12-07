@@ -6,6 +6,8 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "${BACKEND_PORT:-8080}:8080"
+    group_add:
+      - "${AGENT_CLIENTS_GID:-999}"
     environment:
       - APP_ENV=${APP_ENV:-production}
       - SERVER_PORT=8080
@@ -14,8 +16,15 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - YJS_SECRET=${YJS_SECRET}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
+      - GEMOPS_BASE_URL=${GEMOPS_BASE_URL:-http://host.docker.internal:18080/api/agent}
+      - GEMOPS_SOCKET_PATH=${GEMOPS_SOCKET_PATH:-/run/agent/agent.sock}
+      - GEMOPS_AUTH_TOKEN=${GEMOPS_AUTH_TOKEN:-}
+      - GEMOPS_DEFAULT_HARNESS=${GEMOPS_DEFAULT_HARNESS:-}
+      - GEMOPS_TURN_TIMEOUT_SEC=${GEMOPS_TURN_TIMEOUT_SEC:-300}
+      - TOMO_API_KEY=${TOMO_API_KEY:-}
     volumes:
       - tomo_workspace_data:/app/data
+      - /run/agent:/run/agent
     deploy:
       resources:
         limits:
@@ -42,6 +51,10 @@ services:
       - DEFAULT_TARGET_LANG=${DEFAULT_TARGET_LANG:-vi}
       - AUTH_PERM_CALLBACK=http://go-backend:8080/api/v1/yjs/auth/perm
       - YJS_JAVA_BASE_URL=http://go-backend:8080/api/v1
+      - TOMO_API_BASE=http://go-backend:8080/api/v1
+      - TOMO_WS_URL=ws://node-yjs:1234/ws/yjs
+      - YJS_SECRET=${YJS_SECRET}
+      - TOMO_API_KEY=${TOMO_API_KEY:-}
     depends_on:
       - go-backend
     deploy:
@@ -80,6 +93,24 @@ services:
         reservations:
           memory: 120M
     mem_limit: 450m
+    restart: always
+
+  web:
+    image: ghcr.io/duypham000/tomo-web:latest
+    container_name: tomo-web-app
+    ports:
+      - "${WEB_PORT:-5173}:5173"
+    depends_on:
+      - go-backend
+      - node-api
+      - node-yjs
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 32M
+    mem_limit: 128m
     restart: always
 
 volumes:

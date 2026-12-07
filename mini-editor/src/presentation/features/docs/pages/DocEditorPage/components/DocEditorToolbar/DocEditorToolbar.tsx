@@ -1,5 +1,7 @@
-import { useState, useRef, useEffect, useCallback } from "react";
-import { Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
+import { useState, useRef, useEffect } from "react";
+import { Button, Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
+import type { DeleteScope } from "@/infrastructure/api/docsApi";
+import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import type { InputRef, MenuProps } from "antd";
 import {
   StarOutlined,
@@ -31,9 +33,13 @@ import {
   CloudUploadOutlined,
   WarningOutlined,
   CloudDownloadOutlined,
+  CloudSyncOutlined,
 } from "@ant-design/icons";
 import type { EditorSettings } from "@/presentation/features/docs/pages/DocEditorPage/DocEditorPage";
 import type { SaveStatus } from "../../../../hooks/useDocEditor";
+import type { DocPersistenceState } from "@/presentation/store/docsSlice";
+import type { CollaboratorUser } from "@/presentation/features/docs/hooks/useYjsCollaboration";
+import { CollaboratorAvatars } from "../CollaboratorAvatars";
 import "./DocEditorToolbar.scss";
 
 interface DocEditorToolbarProps {
@@ -42,8 +48,16 @@ interface DocEditorToolbarProps {
   isRightPanelOpen: boolean;
   settings: EditorSettings;
   saveStatus: SaveStatus;
+  persistenceState?: DocPersistenceState;
+  justSaved?: boolean;
+  saveError?: string | null;
+  lastSavedLocalAt?: string | null;
+  lastSyncedRemoteAt?: string | null;
   isDraft?: boolean;
   isDirty: boolean;
+  isSyncedToServer?: boolean;
+  collaborators?: CollaboratorUser[];
+  isCollabConnected?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   undoTooltip?: string;
@@ -56,7 +70,7 @@ interface DocEditorToolbarProps {
   onTitleChange: (value: string) => void;
   onStarToggle: () => void;
   onInfoToggle: () => void;
-  onDelete: () => void;
+  onDelete: (scope?: DeleteScope) => void;
   onCopyLink: () => void;
   onSettingsChange: (next: EditorSettings) => void;
   onOpenInNewTab: () => void;
@@ -75,41 +89,25 @@ interface DocEditorToolbarProps {
   remoteUpdated?: boolean;
   onPull?: () => void;
   onResolveConflict?: () => void;
+  onCheckGitStatus?: () => void;
+  isCheckingGit?: boolean;
   onDuplicate: () => void;
   onImport: () => void;
   onExport: () => void;
+  onRestoreFromServer?: () => void;
+  isRestoringFromServer?: boolean;
+  hasServerDiff?: boolean;
+  onOpenSyncMerge?: () => void;
+  onDismissServerDiff?: () => void;
 }
 
-const EXIT_DURATION = 200; // ms — must match CSS animation duration
-
-function useSaveStatusDisplay(saveStatus: SaveStatus) {
-  const [displayed, setDisplayed] = useState<SaveStatus>("idle");
-  const [phase, setPhase] = useState<"in" | "active" | "out">("in");
-  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearExit = useCallback(() => {
-    if (exitTimerRef.current) { clearTimeout(exitTimerRef.current); exitTimerRef.current = null; }
-  }, []);
-
-  useEffect(() => {
-    if (saveStatus !== "idle") {
-      clearExit();
-      setDisplayed(saveStatus);
-      setPhase("in");
-      const t = setTimeout(() => setPhase("active"), 10);
-      return () => clearTimeout(t);
-    } else if (displayed !== "idle" && displayed !== "error") {
-      // Exit animation for success/saving states; error stays until retried
-      setPhase("out");
-      exitTimerRef.current = setTimeout(() => {
-        setDisplayed("idle");
-        setPhase("in");
-      }, EXIT_DURATION);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saveStatus]);
-
-  return { displayed, phase };
+function formatSyncTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
 }
 
 const WIDTH_OPTIONS = [
@@ -130,8 +128,16 @@ export function DocEditorToolbar({
   isRightPanelOpen,
   settings,
   saveStatus,
+  persistenceState,
+  justSaved = false,
+  saveError = null,
+  lastSavedLocalAt = null,
+  lastSyncedRemoteAt = null,
   isDraft,
   isDirty,
+  isSyncedToServer,
+  collaborators = [],
+  isCollabConnected = false,
   canUndo,
   canRedo,
   undoTooltip = "Undo (Ctrl+Z)",
@@ -163,17 +169,35 @@ export function DocEditorToolbar({
   remoteUpdated = false,
   onPull,
   onResolveConflict,
+  onCheckGitStatus,
+  isCheckingGit = false,
   onDuplicate,
   onImport,
   onExport,
+  onRestoreFromServer,
+  isRestoringFromServer = false,
+  hasServerDiff = false,
+  onOpenSyncMerge,
+  onDismissServerDiff,
 }: DocEditorToolbarProps) {
   const titleInputRef = useRef<InputRef>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [localTitle, setLocalTitle] = useState(title);
   const isFocusedRef = useRef(false);
-  const { displayed: displayedStatus, phase } = useSaveStatusDisplay(saveStatus);
 
-  const isGitSaving = isSavingGit || saveStatus === "saving";
+  const effectiveState: DocPersistenceState =
+    persistenceState ??
+    (saveStatus === "saving"
+      ? "saving"
+      : saveStatus === "error"
+        ? "error"
+        : isDirty
+          ? "unsaved"
+          : isSyncedToServer === false
+            ? "saved-local"
+            : "synced");
+
+  const isGitSaving = isSavingGit || effectiveState === "saving";
 
   let gitIcon = <BranchesOutlined className="toolbar-btn-icon" />;
   let gitClass = "toolbar-git-btn--clean";
@@ -204,12 +228,12 @@ export function DocEditorToolbar({
     gitIcon = <CloudUploadOutlined className="toolbar-btn-icon" />;
     gitClass = "toolbar-git-btn--untracked";
     gitTooltip = "Save and Push lên GitHub (Ctrl+Shift+S)";
-    isGitDisabled = Boolean(isDraft && saveStatus === "idle");
+    isGitDisabled = false;
   } else if (hasGitChanges || gitFileStatus === "modified") {
     gitIcon = <BranchesOutlined className="toolbar-btn-icon" />;
     gitClass = "toolbar-git-btn--modified";
     gitTooltip = "Save and Commit lên Git (Ctrl+Shift+S)";
-    isGitDisabled = Boolean(isDraft && saveStatus === "idle");
+    isGitDisabled = false;
   } else {
     // Clean / No changes -> disable commit button as requested
     gitIcon = <BranchesOutlined className="toolbar-btn-icon" />;
@@ -282,18 +306,39 @@ export function DocEditorToolbar({
       icon: <BranchesOutlined />,
       onClick: onViewGitHistory,
     }] : []),
+    ...(onCheckGitStatus ? [{
+      key: "check-git-status",
+      label: isCheckingGit ? "Đang kiểm tra Git…" : "Kiểm tra đồng bộ Git",
+      icon: isCheckingGit ? <LoadingOutlined spin /> : <CloudSyncOutlined />,
+      disabled: isCheckingGit,
+      onClick: onCheckGitStatus,
+    }] : []),
     ...(onSaveToGit ? [{
       key: "save-to-git",
       label: hasConflict
         ? "Resolve Git Conflict"
         : remoteUpdated
-        ? "Pull changes from Git"
-        : isOnGit
-        ? "Commit nhanh lên Git"
-        : "Push to GitHub",
+          ? "Pull changes from Git"
+          : isOnGit
+            ? "Commit nhanh lên Git"
+            : "Push to GitHub",
       icon: gitIcon,
       disabled: isGitDisabled,
       onClick: handleGitAction,
+    }] : []),
+    ...(onRestoreFromServer ? [{
+      key: "restore-from-server",
+      label: "Khôi phục từ Server",
+      icon: <CloudDownloadOutlined />,
+      disabled: isRestoringFromServer,
+      onClick: () =>
+        Modal.confirm({
+          title: "Khôi phục tài liệu từ Server?",
+          content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
+          okText: "Khôi phục",
+          cancelText: "Huỷ",
+          onOk: () => onRestoreFromServer(),
+        }),
     }] : []),
     { type: "divider" },
     {
@@ -328,13 +373,10 @@ export function DocEditorToolbar({
       icon: <DeleteOutlined />,
       danger: true,
       onClick: () =>
-        Modal.confirm({
-          title: "Xoá tài liệu?",
-          content: "Tài liệu này sẽ bị xoá vĩnh viễn.",
-          okText: "Xoá",
-          okType: "danger",
-          cancelText: "Huỷ",
-          onOk: onDelete,
+        confirmDeleteWithScope({
+          entityLabel: "tài liệu",
+          title,
+          onConfirm: (scope) => onDelete(scope),
         }),
     },
   ];
@@ -380,7 +422,7 @@ export function DocEditorToolbar({
             size="small"
           />
           <span className="editor-settings-autosave-label">
-            {settings.autoSave ? "Bật" : "Tắt — dùng Ctrl+S hoặc nút Save"}
+            {settings.autoSave ? "Bật — tự động lưu & đồng bộ" : "Tắt — dùng Ctrl+S hoặc nút Save"}
           </span>
         </div>
       </div>
@@ -439,52 +481,106 @@ export function DocEditorToolbar({
       />
 
       {/* Draft badge */}
-      {isDraft && saveStatus === "idle" && (
-        <span className="toolbar-draft-badge">DRAFT · Ctrl+S to save</span>
+      {isDraft && (
+        <span className="toolbar-draft-badge">DRAFT · Ctrl+S</span>
       )}
 
-      {/* Save status indicator */}
-      {(!isDraft || saveStatus !== "idle") && displayedStatus !== "idle" && (
-        displayedStatus === "error" ? (
-          <Tooltip title="Click to retry">
-            <button
-              key="error"
-              className={`toolbar-autosave toolbar-autosave--error toolbar-autosave--clickable toolbar-autosave--${phase}`}
-              onClick={onRetry}
-            >
-              <CloseCircleOutlined /> Save failed — retry
-            </button>
-          </Tooltip>
-        ) : (
-          <span
-            key={displayedStatus}
-            className={[
-              "toolbar-autosave",
-              displayedStatus === "success" ? "toolbar-autosave--success" : "",
-              `toolbar-autosave--${phase}`,
-            ].filter(Boolean).join(" ")}
+      {/* Unified real persistence state indicator */}
+      {effectiveState === "saving" && (
+        <span className="toolbar-autosave toolbar-autosave--saving">
+          <LoadingOutlined spin /> Đang lưu…
+        </span>
+      )}
+      {effectiveState === "error" && (
+        <Tooltip title={saveError || "Lưu thất bại — nhấn để thử lại"}>
+          <button
+            className="toolbar-autosave toolbar-autosave--error toolbar-autosave--clickable"
+            onClick={onRetry}
           >
-            {displayedStatus === "saving" && <><LoadingOutlined spin /> Saving…</>}
-            {displayedStatus === "success" && <><CheckCircleOutlined /> Saved</>}
+            <CloseCircleOutlined /> Lưu lỗi — Thử lại
+          </button>
+        </Tooltip>
+      )}
+      {effectiveState === "unsaved" && (
+        <Tooltip title="Có thay đổi chưa lưu — Nhấn hoặc Ctrl+S để lưu">
+          <button
+            className="toolbar-autosave toolbar-autosave--unsaved toolbar-autosave--clickable"
+            onClick={onManualSave}
+          >
+            <span className="toolbar-status-dot" /> Chưa lưu
+          </button>
+        </Tooltip>
+      )}
+      {effectiveState === "saved-local" && (
+        <Tooltip
+          title={
+            lastSavedLocalAt
+              ? `Đã lưu trên máy lúc ${formatSyncTime(lastSavedLocalAt)}, chưa đồng bộ server — Nhấn hoặc Ctrl+S`
+              : "Đã lưu trên máy, chưa đồng bộ server — Nhấn hoặc Ctrl+S"
+          }
+        >
+          <button
+            className="toolbar-autosave toolbar-autosave--local toolbar-autosave--clickable"
+            onClick={onManualSave}
+          >
+            <CloudSyncOutlined /> Đã lưu máy
+          </button>
+        </Tooltip>
+      )}
+      {effectiveState === "synced" && (
+        justSaved || saveStatus === "success" ? (
+          <span className="toolbar-autosave toolbar-autosave--success">
+            <CheckCircleOutlined /> Đã lưu
           </span>
+        ) : (
+          <Tooltip
+            title={
+              lastSyncedRemoteAt
+                ? `Đã đồng bộ server lúc ${formatSyncTime(lastSyncedRemoteAt)}`
+                : "Đã đồng bộ với server"
+            }
+          >
+            <span className="toolbar-autosave toolbar-autosave--synced">
+              <CheckCircleOutlined /> Đã đồng bộ
+            </span>
+          </Tooltip>
         )
       )}
 
-      {/* Manual Save button (autosave off, idle) */}
-      {!settings.autoSave && saveStatus === "idle" && (
-        <Tooltip title={isDirty ? "Save changes (Ctrl+S)" : "No unsaved changes"}>
+      {/* Manual Save button (autosave off) */}
+      {!settings.autoSave && effectiveState !== "saving" && (
+        <Tooltip
+          title={
+            isDirty || effectiveState === "error"
+              ? "Lưu & đồng bộ (Ctrl+S)"
+              : "Tất cả thay đổi đã được đồng bộ"
+          }
+        >
           <button
-            className={`toolbar-btn toolbar-save-btn ${isDirty ? "toolbar-save-btn--dirty" : ""}`}
+            className={`toolbar-btn toolbar-save-btn ${isDirty || effectiveState === "error" ? "toolbar-save-btn--dirty" : ""}`}
             onClick={onManualSave}
-            disabled={!isDirty}
+            disabled={!isDirty && effectiveState !== "error"}
           >
             <SaveOutlined className="toolbar-btn-icon" />
-            {isDirty && <span className="toolbar-save-btn__dot" />}
+            {(isDirty || effectiveState === "error") && <span className="toolbar-save-btn__dot" />}
           </button>
         </Tooltip>
       )}
 
       <div className="doc-editor-toolbar-actions">
+        {isCollabConnected && (
+          <Tooltip title="Đang kết nối thời gian thực (Yjs)">
+            <span style={{ display: "inline-flex", alignItems: "center", marginRight: 6 }} aria-label="Live">
+              <span style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: "#52c41a" }} />
+            </span>
+          </Tooltip>
+        )}
+        {collaborators && collaborators.length > 0 && (
+          <>
+            <CollaboratorAvatars collaborators={collaborators} />
+            <span className="toolbar-divider" />
+          </>
+        )}
         {/* Undo / Redo */}
         <Tooltip title={undoTooltip}>
           <button className="toolbar-btn" onClick={onUndo} disabled={!canUndo}>
@@ -498,6 +594,73 @@ export function DocEditorToolbar({
         </Tooltip>
 
         <span className="toolbar-divider" />
+
+        {onRestoreFromServer && (
+          <Popover
+            open={Boolean(hasServerDiff)}
+            placement="bottomRight"
+            trigger={[]}
+            content={
+              <div style={{ maxWidth: 270 }}>
+                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 10 }}>
+                  Phát hiện dữ liệu từ server có thay đổi, có đồng bộ dữ liệu?
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  {onDismissServerDiff && (
+                    <Button size="small" onClick={onDismissServerDiff}>
+                      Để sau
+                    </Button>
+                  )}
+                  {onOpenSyncMerge && (
+                    <Button size="small" type="primary" onClick={onOpenSyncMerge}>
+                      Đồng bộ dữ liệu
+                    </Button>
+                  )}
+                </div>
+              </div>
+            }
+          >
+            <Tooltip title={hasServerDiff ? "Phát hiện thay đổi từ Server" : "Khôi phục từ Server"}>
+              <button
+                className={`toolbar-btn${hasServerDiff ? " toolbar-btn--active" : ""}`}
+                style={hasServerDiff ? { position: "relative" } : undefined}
+                disabled={isRestoringFromServer}
+                onClick={() => {
+                  if (hasServerDiff && onOpenSyncMerge) {
+                    onOpenSyncMerge();
+                    return;
+                  }
+                  Modal.confirm({
+                    title: "Khôi phục tài liệu từ Server?",
+                    content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
+                    okText: "Khôi phục",
+                    cancelText: "Huỷ",
+                    onOk: () => onRestoreFromServer(),
+                  });
+                }}
+              >
+                {isRestoringFromServer ? (
+                  <LoadingOutlined className="toolbar-btn-icon" spin />
+                ) : (
+                  <CloudDownloadOutlined className="toolbar-btn-icon" />
+                )}
+                {hasServerDiff && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: 4,
+                      right: 4,
+                      width: 7,
+                      height: 7,
+                      borderRadius: "50%",
+                      backgroundColor: "#f59e0b",
+                    }}
+                  />
+                )}
+              </button>
+            </Tooltip>
+          </Popover>
+        )}
 
         <Tooltip title={starred ? "Remove from favorites" : "Add to favorites"}>
           <button className="toolbar-btn" onClick={onStarToggle}>

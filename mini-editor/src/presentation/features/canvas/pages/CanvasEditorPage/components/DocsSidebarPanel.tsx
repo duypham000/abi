@@ -29,10 +29,28 @@ export function DocsSidebarPanel({ onSelect }: DocsSidebarPanelProps) {
 
   useEffect(() => {
     if (!data) return;
-    const key = lastId == null ? "init" : String(lastId);
-    if (seenCursors.current.has(key)) return;
+    if (lastId == null) {
+      seenCursors.current.clear();
+      seenCursors.current.add("init");
+      setAllDocs(data.items);
+      setHasMore(data.hasMore);
+      return;
+    }
+    const key = String(lastId);
+    if (seenCursors.current.has(key)) {
+      setAllDocs((prev) => {
+        const byId = new Map(prev.map((d) => [d.id, d]));
+        for (const item of data.items) byId.set(item.id, item);
+        return Array.from(byId.values());
+      });
+      return;
+    }
     seenCursors.current.add(key);
-    setAllDocs((prev) => [...prev, ...data.items]);
+    setAllDocs((prev) => {
+      const byId = new Map(prev.map((d) => [d.id, d]));
+      for (const item of data.items) byId.set(item.id, item);
+      return Array.from(byId.values());
+    });
     setHasMore(data.hasMore);
   }, [data, lastId]);
 

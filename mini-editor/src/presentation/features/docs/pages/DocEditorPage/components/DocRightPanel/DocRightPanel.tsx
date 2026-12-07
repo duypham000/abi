@@ -147,7 +147,6 @@ function ContentsTab({ initialBookmarks, onBookmarkChange, editor }: ContentsTab
 interface DocRightPanelProps {
   doc: DocDto;
   onMetadataChange: (meta: DocMetadata) => void;
-  onSeriesIdChange?: (seriesId: number | null) => void;
   activeTab?: "toc" | "properties";
   settings: EditorSettings;
   onSettingsChange: (s: EditorSettings) => void;
@@ -155,7 +154,7 @@ interface DocRightPanelProps {
   editor: any | null;
 }
 
-export function DocRightPanel({ doc, onMetadataChange, onSeriesIdChange, activeTab: activeTabProp, settings, onSettingsChange, editor }: DocRightPanelProps) {
+export function DocRightPanel({ doc, onMetadataChange, activeTab: activeTabProp, settings, onSettingsChange, editor }: DocRightPanelProps) {
   const [activeTab, setActiveTab] = useState<"toc" | "properties">(activeTabProp ?? "toc");
   const metaRef = useRef(parseDocMetadata(doc.metadata));
 
@@ -165,7 +164,7 @@ export function DocRightPanel({ doc, onMetadataChange, onSeriesIdChange, activeT
 
   useEffect(() => {
     metaRef.current = parseDocMetadata(doc.metadata);
-  }, [doc.id]);
+  }, [doc.id, doc.metadata]);
 
   const handleMetaChange = useCallback((meta: DocMetadata) => {
     metaRef.current = meta;
@@ -233,7 +232,6 @@ export function DocRightPanel({ doc, onMetadataChange, onSeriesIdChange, activeT
           <DocProperties
             doc={doc}
             onMetadataChange={handleMetaChange}
-            onSeriesIdChange={onSeriesIdChange}
             settings={settings}
             onSettingsChange={onSettingsChange}
           />
