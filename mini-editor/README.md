@@ -101,3 +101,4 @@ src/
 [VS Code](https://code.visualstudio.com/) với các extension:
 - [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode)
 - [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+
