@@ -29,6 +29,8 @@ type UserRepository interface {
 	FindAPIKeyByHash(ctx context.Context, keyHash string) (*domain.APIKey, error)
 	FindAPIKeyByID(ctx context.Context, id string) (*domain.APIKey, error)
 	ListAPIKeys(ctx context.Context) ([]domain.APIKey, error)
+	CountAPIKeys(ctx context.Context) (int64, error)
+	UpdateAPIKey(ctx context.Context, apiKey *domain.APIKey) error
 	RevokeAPIKey(ctx context.Context, id string) error
 	DeleteAPIKey(ctx context.Context, id string) error
 	TouchAPIKeyLastUsed(ctx context.Context, id string, usedAt time.Time) error
@@ -145,6 +147,16 @@ func (r *userRepositoryImpl) ListAPIKeys(ctx context.Context) ([]domain.APIKey, 
 	var keys []domain.APIKey
 	err := r.db.WithContext(ctx).Order("created_at desc").Find(&keys).Error
 	return keys, err
+}
+
+func (r *userRepositoryImpl) CountAPIKeys(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&domain.APIKey{}).Count(&count).Error
+	return count, err
+}
+
+func (r *userRepositoryImpl) UpdateAPIKey(ctx context.Context, apiKey *domain.APIKey) error {
+	return r.db.WithContext(ctx).Save(apiKey).Error
 }
 
 func (r *userRepositoryImpl) RevokeAPIKey(ctx context.Context, id string) error {

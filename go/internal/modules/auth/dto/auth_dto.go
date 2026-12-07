@@ -122,3 +122,66 @@ func ToAPIKeyDto(k *domain.APIKey, rawKey string) APIKeyDto {
 		Key:        rawKey,
 	}
 }
+
+type UpdateAPIKeyRequest struct {
+	Name          *string      `json:"name"`
+	Role          *domain.Role `json:"role"`
+	Scopes        *string      `json:"scopes"`
+	ExpiresInDays *int         `json:"expires_in_days"`
+	ClearExpiry   bool         `json:"clear_expiry"`
+	Revoked       *bool        `json:"revoked"`
+}
+
+type VerifyAPIKeyRequest struct {
+	APIKey string `json:"api_key"`
+	Key    string `json:"key"`
+}
+
+type VerifyAPIKeyResponse struct {
+	Valid     bool       `json:"valid"`
+	KeyID     string     `json:"key_id"`
+	Name      string     `json:"name"`
+	KeyPrefix string     `json:"key_prefix"`
+	UserID    string     `json:"user_id"`
+	Email     string     `json:"email"`
+	Role      string     `json:"role"`
+	Scopes    []string   `json:"scopes"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+type APIKeyScopeOption struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+type APIKeyEnvVarInfo struct {
+	Name         string `json:"name"`
+	Service      string `json:"service"`
+	DefaultValue string `json:"default_value"`
+	Description  string `json:"description"`
+}
+
+type APIKeyEndpointsInfo struct {
+	GoAPIBase   string `json:"go_api_base"`
+	GoMCPURL    string `json:"go_mcp_url"`
+	NodeAPIBase string `json:"node_api_base"`
+	NodeMCPURL  string `json:"node_mcp_url"`
+	NodeWSURL   string `json:"node_ws_url"`
+	VerifyURL   string `json:"verify_url"`
+}
+
+type APIKeyConfigDto struct {
+	Prefix                 string              `json:"prefix"`
+	AcceptedHeaders        []string            `json:"accepted_headers"`
+	AcceptedQueryParams    []string            `json:"accepted_query_params"`
+	AvailableScopes        []APIKeyScopeOption `json:"available_scopes"`
+	DefaultScopes          string              `json:"default_scopes"`
+	AvailableRoles         []string            `json:"available_roles"`
+	DefaultTTLDays         int                 `json:"default_ttl_days"`
+	MaxKeys                int                 `json:"max_keys"`
+	EnforceScopes          bool                `json:"enforce_scopes"`
+	BootstrapKeyConfigured bool                `json:"bootstrap_key_configured"`
+	Endpoints              APIKeyEndpointsInfo `json:"endpoints"`
+	EnvVars                []APIKeyEnvVarInfo  `json:"env_vars"`
+}

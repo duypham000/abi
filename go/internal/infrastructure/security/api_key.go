@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -15,13 +16,18 @@ const (
 	ApiKeyPrefix      = "tomo_ak_"
 	CtxAuthMethod     = "auth_method"
 	CtxApiKeyID       = "api_key_id"
+	CtxApiKeyScopes   = "api_key_scopes"
 )
 
 type APIKeyClaims struct {
-	KeyID  string
-	UserID string
-	Email  string
-	Role   string
+	KeyID     string
+	Name      string
+	KeyPrefix string
+	UserID    string
+	Email     string
+	Role      string
+	Scopes    []string
+	ExpiresAt *time.Time
 }
 
 type APIKeyValidator interface {
@@ -50,4 +56,51 @@ func HashAPIKey(rawKey string) string {
 // IsAPIKeyFormat reports whether token uses the Tomo API key prefix.
 func IsAPIKeyFormat(token string) bool {
 	return strings.HasPrefix(strings.TrimSpace(token), ApiKeyPrefix)
+}
+
+// ParseScopes splits a comma-separated scope string into deduplicated lowercase scopes.
+func ParseScopes(raw string) []string {
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		s := strings.ToLower(strings.TrimSpace(p))
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+// HasAnyScope checks whether granted scopes satisfy any of the required scopes.
+// Wildcard "*" and broad "api" grant access to all API-scoped operations.
+func HasAnyScope(granted []string, required ...string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	reqSet := make(map[string]struct{}, len(required))
+	for _, r := range required {
+		s := strings.ToLower(strings.TrimSpace(r))
+		if s != "" {
+			reqSet[s] = struct{}{}
+		}
+	}
+	if len(reqSet) == 0 {
+		return true
+	}
+	for _, g := range granted {
+		s := strings.ToLower(strings.TrimSpace(g))
+		if s == "*" || s == "api" {
+			return true
+		}
+		if _, ok := reqSet[s]; ok {
+			return true
+		}
+	}
+	return false
 }

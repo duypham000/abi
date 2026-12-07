@@ -19,6 +19,7 @@ if (!process.env.REDIS) {
   process.env.REDIS = 'redis://127.0.0.1:6379'
 }
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import * as uws from 'uws'
 import * as jose from 'jose'
@@ -131,10 +132,71 @@ function setCachedPerm(key, hasWriteAccess) {
   permCache.set(key, { hasWriteAccess, expiresAt: Date.now() + PERM_CACHE_TTL_MS })
 }
 
+function extractApiKey(req) {
+  const headerKey = (req.getHeader('x-api-key') || req.getHeader('x-agent-api-key') || '').trim()
+  if (headerKey) return headerKey
+  const queryKey = (req.getQuery('api_key') || '').trim()
+  if (queryKey) return queryKey
+  const yauth = (req.getQuery('yauth') || '').trim()
+  if (yauth.startsWith('tomo_ak_')) return yauth
+  return null
+}
+
+const apiKeyCache = new Map()
+
+async function verifyApiKeyForWs(rawKey) {
+  const trimmed = String(rawKey || '').trim()
+  if (!trimmed) return null
+  const cacheKey = createHash('sha256').update(trimmed).digest('hex')
+  const cached = apiKeyCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.info
+  }
+  apiKeyCache.delete(cacheKey)
+
+  try {
+    const goBase = baseUrl.replace(/\/+$/, '')
+    const res = await fetch(`${goBase}/auth/api-keys/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Key': trimmed,
+      },
+      body: JSON.stringify({ api_key: trimmed }),
+      signal: AbortSignal.timeout(2500),
+    })
+    if (!res.ok) return null
+    const body = await res.json()
+    const info = body?.data ?? body
+    if (!info || !info.valid) return null
+    if (apiKeyCache.size >= 500) {
+      const first = apiKeyCache.keys().next().value
+      if (first !== undefined) apiKeyCache.delete(first)
+    }
+    apiKeyCache.set(cacheKey, { info, expiresAt: Date.now() + 30_000 })
+    return info
+  } catch {
+    return null
+  }
+}
+
 const checkAuth = async (req) => {
   const room = extractRoom(req)
   if (!room) {
     throw new Error('Room not found in request path')
+  }
+
+  const rawApiKey = extractApiKey(req)
+  if (rawApiKey) {
+    const apiKeyInfo = await verifyApiKeyForWs(rawApiKey)
+    if (!apiKeyInfo) {
+      throw new Error('Invalid or expired API key')
+    }
+    return {
+      hasWriteAccess: true,
+      room,
+      userid: String(apiKeyInfo.user_id || apiKeyInfo.email || 'apikey'),
+    }
   }
 
   const token = extractToken(req)

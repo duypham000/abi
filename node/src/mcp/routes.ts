@@ -1,67 +1,17 @@
 import { FastifyPluginAsync } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { config as nodeConfig } from '../config.js';
+import {
+  extractAuthCredentials,
+  verifyApiKeyWithGo,
+  type ExtractedCredentials,
+} from '../auth/apiKeyAuth.js';
 import { getMcpConfig } from './config.js';
 import { GoClient } from './goClient.js';
 import { createTomoMcpServer } from './server.js';
 
-export interface ExtractedCredentials {
-  apiKey: string;
-  authToken: string;
-}
-
-function firstHeaderString(val: string | string[] | undefined): string {
-  if (typeof val === 'string') return val.trim();
-  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim();
-  return '';
-}
-
-function isUnexpandedPlaceholder(val: string): boolean {
-  return /^\$\{[^}]+\}$/.test(val.trim());
-}
-
-export function extractAuthCredentials(
-  headers: Record<string, string | string[] | undefined>,
-  query: Record<string, unknown>,
-  cfg = getMcpConfig(),
-): ExtractedCredentials {
-  const xApiKey =
-    firstHeaderString(headers['x-api-key']) ||
-    firstHeaderString(headers['x-agent-api-key']) ||
-    (typeof query.api_key === 'string' ? query.api_key.trim() : '');
-  if (xApiKey && !isUnexpandedPlaceholder(xApiKey)) {
-    return { apiKey: xApiKey, authToken: '' };
-  }
-
-  const authHeader = firstHeaderString(headers.authorization);
-  if (authHeader) {
-    const apiKeyMatch = authHeader.match(/^ApiKey\s+(.+)$/i);
-    if (apiKeyMatch && apiKeyMatch[1].trim() && !isUnexpandedPlaceholder(apiKeyMatch[1])) {
-      return { apiKey: apiKeyMatch[1].trim(), authToken: '' };
-    }
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (token && !isUnexpandedPlaceholder(token)) {
-      if (token.startsWith('tomo_ak_')) {
-        return { apiKey: token, authToken: '' };
-      }
-      return { apiKey: '', authToken: token };
-    }
-  }
-
-  if (typeof query.token === 'string' && query.token.trim()) {
-    const token = query.token.trim();
-    if (!isUnexpandedPlaceholder(token)) {
-      if (token.startsWith('tomo_ak_')) {
-        return { apiKey: token, authToken: '' };
-      }
-      return { apiKey: '', authToken: token };
-    }
-  }
-
-  if (cfg.apiKey) {
-    return { apiKey: cfg.apiKey, authToken: '' };
-  }
-  return { apiKey: '', authToken: cfg.authToken };
-}
+export type { ExtractedCredentials };
+export { extractAuthCredentials };
 
 const mcpRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/mcp', async (request, reply) => {
@@ -81,6 +31,23 @@ const mcpRoutes: FastifyPluginAsync = async (fastify) => {
         },
         id: null,
       });
+    }
+
+    if (creds.apiKey && nodeConfig.apiKey.verifyEnabled) {
+      const verification = await verifyApiKeyWithGo(creds.apiKey, {
+        goApiBase: cfg.apiBase,
+        requiredScope: 'mcp',
+      });
+      if (!verification.ok) {
+        return reply.status(verification.status === 403 ? 403 : 401).send({
+          jsonrpc: '2.0',
+          error: {
+            code: -32001,
+            message: verification.message,
+          },
+          id: null,
+        });
+      }
     }
 
     const goClient = new GoClient({

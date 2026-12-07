@@ -22,6 +22,10 @@ services:
       - GEMOPS_DEFAULT_HARNESS=${GEMOPS_DEFAULT_HARNESS:-}
       - GEMOPS_TURN_TIMEOUT_SEC=${GEMOPS_TURN_TIMEOUT_SEC:-300}
       - TOMO_API_KEY=${TOMO_API_KEY:-}
+      - TOMO_ADMIN_API_KEY=${TOMO_ADMIN_API_KEY:-}
+      - API_KEY_DEFAULT_TTL_DAYS=${API_KEY_DEFAULT_TTL_DAYS:-0}
+      - API_KEY_MAX_COUNT=${API_KEY_MAX_COUNT:-100}
+      - API_KEY_ENFORCE_SCOPES=${API_KEY_ENFORCE_SCOPES:-false}
     volumes:
       - tomo_workspace_data:/app/data
       - /run/agent:/run/agent
@@ -55,6 +59,9 @@ services:
       - TOMO_WS_URL=ws://node-yjs:1234/ws/yjs
       - YJS_SECRET=${YJS_SECRET}
       - TOMO_API_KEY=${TOMO_API_KEY:-}
+      - NODE_API_KEY_VERIFY=${NODE_API_KEY_VERIFY:-true}
+      - NODE_TRANSLATE_REQUIRE_API_KEY=${NODE_TRANSLATE_REQUIRE_API_KEY:-false}
+      - NODE_API_KEY_CACHE_TTL_MS=${NODE_API_KEY_CACHE_TTL_MS:-30000}
     depends_on:
       - go-backend
     deploy:

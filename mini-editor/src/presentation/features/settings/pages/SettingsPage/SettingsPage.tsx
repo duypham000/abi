@@ -12,15 +12,17 @@ import AboutSection from "../../sections/AboutSection";
 import SearchSection from "../../sections/SearchSection";
 import GithubSection from "../../sections/GithubSection";
 import AgyAccountsSection from "../../sections/AgyAccountsSection";
+import ApiKeysSection from "../../sections/ApiKeysSection";
 import "./SettingsPage.scss";
 
-type SettingsSection = "general" | "account" | "agy-accounts" | "github" | "shortcut" | "search" | "about";
+type SettingsSection = "general" | "account" | "agy-accounts" | "api-keys" | "github" | "shortcut" | "search" | "about";
 
 function SectionContent({ section }: { section: SettingsSection }) {
   switch (section) {
     case "general": return <GeneralSection />;
     case "account": return <AccountSection />;
     case "agy-accounts": return <AgyAccountsSection />;
+    case "api-keys": return <ApiKeysSection />;
     case "github": return <GithubSection />;
     case "shortcut": return <ShortcutSection />;
     case "search": return <SearchSection />;
@@ -48,6 +50,7 @@ export default function SettingsPage({ panelMode, initialSection }: SettingsPage
     { path: "general", label: "General" },
     { path: "account", label: "Account" },
     { path: "agy-accounts", label: "AGY Accounts" },
+    { path: "api-keys", label: "API Keys" },
     { path: "github", label: "GitHub" },
     { path: "shortcut", label: "Shortcut" },
     { path: "about", label: "About" },

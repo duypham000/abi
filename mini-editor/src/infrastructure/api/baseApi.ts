@@ -153,6 +153,6 @@ const baseQueryWithTransform: BaseQueryFn<
 export const baseApi = createApi({
   reducerPath: "api",
   baseQuery: baseQueryWithTransform,
-  tagTypes: ["Doc", "Canvas", "Note", "SearchIndex", "User", "Series", "GithubAccount", "GitStatus", "GitHistory", "AgyAccount", "AgyUsage"] as const,
+  tagTypes: ["Doc", "Canvas", "Note", "SearchIndex", "User", "Series", "GithubAccount", "GitStatus", "GitHistory", "AgyAccount", "AgyUsage", "ApiKey"] as const,
   endpoints: () => ({}),
 });

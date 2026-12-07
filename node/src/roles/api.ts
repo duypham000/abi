@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { config } from '../config.js';
+import { getNodeApiKeyConfigSnapshot } from '../auth/apiKeyAuth.js';
 import translateRoutes from '../translate/routes/translate.route.js';
 import mcpRoutes from '../mcp/routes.js';
 
@@ -39,6 +40,17 @@ const fastify = Fastify({
 
 await fastify.register(cors, {
   origin: config.corsOrigin,
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Api-Key',
+    'X-Agent-Api-Key',
+    'Mcp-Session-Id',
+    'MCP-Protocol-Version',
+    'Accept',
+    'Origin',
+    'X-Requested-With',
+  ],
   exposedHeaders: ['Mcp-Session-Id'],
 });
 
@@ -66,6 +78,20 @@ for (const path of [
   '/node/v1/cicd-test',
 ]) {
   fastify.get(path, cicdTestHandler);
+}
+
+// API key runtime configuration snapshot (non-secret)
+const apiKeyConfigHandler = async () => ({
+  success: true,
+  data: getNodeApiKeyConfigSnapshot(),
+});
+for (const path of [
+  '/api/v1/api-keys/config',
+  '/node/api/v1/api-keys/config',
+  '/node/v1/api-keys/config',
+  '/node/api-keys/config',
+]) {
+  fastify.get(path, apiKeyConfigHandler);
 }
 
 // Translate routes (support both standard /api/v1 and prefixed /node/api/v1, /node/v1, /node)

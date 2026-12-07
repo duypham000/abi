@@ -15,6 +15,7 @@ import AboutSection from "@/presentation/features/settings/sections/AboutSection
 import SearchSection from "@/presentation/features/settings/sections/SearchSection";
 import GithubSection from "@/presentation/features/settings/sections/GithubSection";
 import AgyAccountsSection from "@/presentation/features/settings/sections/AgyAccountsSection";
+import ApiKeysSection from "@/presentation/features/settings/sections/ApiKeysSection";
 
 import { isMobile } from "@/infrastructure/platform";
 import { MobileShell } from "@/presentation/layout/MobileShell";
@@ -40,6 +41,7 @@ function App() {
             <Route path="general" element={<GeneralSection />} />
             <Route path="account" element={<AccountSection />} />
             <Route path="agy-accounts" element={<AgyAccountsSection />} />
+            <Route path="api-keys" element={<ApiKeysSection />} />
             <Route path="github" element={<GithubSection />} />
             <Route path="shortcut" element={<ShortcutSection />} />
             <Route path="search" element={<SearchSection />} />

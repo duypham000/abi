@@ -23,6 +23,12 @@ type Config struct {
 	CacheTTLHours        int
 	WorkspaceRoot        string
 	NodeWsURL            string
+	TomoAdminAPIKey      string
+	APIKeyDefaultTTLDays int
+	APIKeyMaxCount       int
+	APIKeyEnforceScopes  bool
+	PublicGoBaseURL      string
+	PublicNodeBaseURL    string
 	GemOpsBaseURL        string
 	GemOpsSocketPath     string
 	GemOpsAuthToken      string
@@ -77,6 +83,12 @@ func LoadConfig() *Config {
 		CacheTTLHours:        getEnvAsInt("CACHE_TTL_HOURS", 24),
 		WorkspaceRoot:        getEnv("WORKSPACE_ROOT", "./data/workspaces"),
 		NodeWsURL:            nodeWsUrl,
+		TomoAdminAPIKey:      getEnv("TOMO_ADMIN_API_KEY", getEnv("TOMO_API_KEY", "")),
+		APIKeyDefaultTTLDays: getEnvAsInt("API_KEY_DEFAULT_TTL_DAYS", 0),
+		APIKeyMaxCount:       getEnvAsInt("API_KEY_MAX_COUNT", 100),
+		APIKeyEnforceScopes:  getEnvAsBool("API_KEY_ENFORCE_SCOPES", false),
+		PublicGoBaseURL:      getEnv("PUBLIC_GO_API_URL", ""),
+		PublicNodeBaseURL:    getEnv("PUBLIC_NODE_API_URL", ""),
 		GemOpsBaseURL:        getEnv("GEMOPS_BASE_URL", getEnv("AGENT_TCP_URL", "http://127.0.0.1:9090")),
 		GemOpsSocketPath:     getEnv("GEMOPS_SOCKET_PATH", getEnv("AGENT_SOCKET_PATH", "/run/agent/agent.sock")),
 		GemOpsAuthToken:      getEnv("GEMOPS_AUTH_TOKEN", getEnv("WEB_AUTH_TOKEN", "")),
@@ -155,6 +167,18 @@ func getEnvAsInt(key string, fallback int) int {
 	if valStr, ok := os.LookupEnv(key); ok {
 		if val, err := strconv.Atoi(valStr); err == nil {
 			return val
+		}
+	}
+	return fallback
+}
+
+func getEnvAsBool(key string, fallback bool) bool {
+	if valStr, ok := os.LookupEnv(key); ok {
+		switch strings.ToLower(strings.TrimSpace(valStr)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
 		}
 	}
 	return fallback
