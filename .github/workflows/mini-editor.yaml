@@ -1,15 +1,13 @@
 name: Mini Editor CI/CD
 
-# Trigger on release branches (e.g. release/1.1, release/1.2), release tags, or manual dispatch
+# Trigger when a Pull Request (MR) is merged into main, or on manual dispatch
 # Only triggers when changes are made within the mini-editor folder
 on:
-  push:
+  pull_request:
     branches:
-      - 'release/**'
-      - 'release/*'
-    tags:
-      - 'v*'
-      - 'mini-editor-v*'
+      - main
+    types:
+      - closed
     paths:
       - 'mini-editor/**'
       - '.github/workflows/mini-editor.yaml'
@@ -20,7 +18,7 @@ permissions:
 
 # Cancel redundant builds for the same ref if newer commits arrive
 concurrency:
-  group: mini-editor-${{ github.ref }}
+  group: mini-editor-${{ github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +27,7 @@ jobs:
   # ---------------------------------------------------------------------------
   windows:
     name: Build Desktop App (Windows)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     runs-on: windows-latest
     defaults:
       run:
@@ -38,6 +37,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
           fetch-tags: true
 
       - name: Setup pnpm
@@ -64,10 +64,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - id: version
-        name: Sync and auto-increment patch version from branch or tag
+        name: Sync and auto-increment patch version from MR branch
         shell: bash
+        env:
+          MR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          REF="${GITHUB_REF_NAME}"
+          REF="${MR_BRANCH:-${GITHUB_REF_NAME}}"
           echo "Processing ref: $REF"
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -77,7 +79,7 @@ jobs:
             TAG_NAME="${GITHUB_REF_NAME}"
             RELEASE_TITLE="Release ${GITHUB_REF_NAME}"
           else
-            # Extract X.Y prefix from branch name (e.g. release/0.2, release/v0.2, release/1.1)
+            # Extract X.Y prefix from MR branch name (e.g. release/0.2, release/v0.2, release/1.1)
             RAW_VER=$(echo "$REF" | sed -E 's/^(refs\/heads\/)?(release\/|mini-editor-)?v?//')
             PKG_VER=$(node -p "require('./package.json').version")
 
@@ -122,7 +124,11 @@ jobs:
 
             BUNDLE_VER="${MAJOR_MINOR}.${NEXT_PATCH}"
             TAG_NAME="v${BUNDLE_VER}"
-            RELEASE_TITLE="Release v${BUNDLE_VER}"
+            if [ -n "$MR_BRANCH" ]; then
+              RELEASE_TITLE="Release v${BUNDLE_VER} (${MR_BRANCH})"
+            else
+              RELEASE_TITLE="Release v${BUNDLE_VER}"
+            fi
           fi
 
           node -e "const f='src-tauri/tauri.conf.json';const j=require('./'+f);j.version='$BUNDLE_VER';require('fs').writeFileSync(f, JSON.stringify(j,null,2)+'\n')"
@@ -164,6 +170,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
+          target_commitish: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           name: ${{ steps.version.outputs.release_title }}
           files: mini-editor/src-tauri/target/release/bundle/nsis/*.exe
           generate_release_notes: true

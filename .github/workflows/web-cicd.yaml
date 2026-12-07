@@ -1,11 +1,11 @@
 name: Web SPA CI/CD
 
 on:
-  push:
+  pull_request:
     branches:
       - main
-      - 'release/**'
-      - 'release/*'
+    types:
+      - closed
     paths:
       - 'web/**'
       - '.github/workflows/web-cicd.yaml'
@@ -16,7 +16,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: web-cicd-${{ github.ref }}
+  group: web-cicd-${{ github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,30 +25,38 @@ jobs:
   # ---------------------------------------------------------------------------
   build-web:
     name: Build & Push Web Image (Multi-Arch)
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && !contains(github.event.pull_request.title, '[skip ci]'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
+          fetch-tags: true
 
-      - name: Bump patch version in web/package.json
+      - name: Compute next patch version from web/package.json and web-v* tags
         id: bump
         run: |
-          NEXT_VERSION=$(node -e "
-            const fs = require('fs');
-            const pkgPath = './web/package.json';
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-            const parts = String(pkg.version || '0.1.0').split('.');
-            const major = parts[0] ?? '0';
-            const minor = parts[1] ?? '1';
-            const patch = Number.parseInt(parts[2] ?? '0', 10) + 1;
-            const next = [major, minor, patch].join('.');
-            pkg.version = next;
-            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-            process.stdout.write(next);
-          ")
+          git fetch --tags --force >/dev/null 2>&1 || true
+          PKG_VER=$(node -p "require('./web/package.json').version || '0.1.0'")
+          MAJOR_MINOR=$(echo "$PKG_VER" | sed -E 's/^([0-9]+\.[0-9]+).*$/\1/')
+          PKG_PATCH=$(echo "$PKG_VER" | sed -E 's/^[0-9]+\.[0-9]+\.([0-9]+).*$/\1/')
+          MAX_TAG_PATCH=$(git tag -l "web-v${MAJOR_MINOR}.*" \
+            | sed -E "s/^web-v${MAJOR_MINOR//./\\.}\.([0-9]+).*$/\1/" \
+            | grep -E '^[0-9]+$' \
+            | sort -n \
+            | tail -n 1 || true)
+
+          MAX_PATCH="$PKG_PATCH"
+          if [ -n "$MAX_TAG_PATCH" ] && [ "$MAX_TAG_PATCH" -gt "$MAX_PATCH" ]; then
+            MAX_PATCH="$MAX_TAG_PATCH"
+          fi
+          NEXT_PATCH=$((MAX_PATCH + 1))
+          NEXT_VERSION="${MAJOR_MINOR}.${NEXT_PATCH}"
+
+          node -e "const fs=require('fs'),p='./web/package.json',j=JSON.parse(fs.readFileSync(p,'utf8'));j.version='${NEXT_VERSION}';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');"
           echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Bumped web/package.json version to ${NEXT_VERSION}"
+          echo "Resolved web version to ${NEXT_VERSION}"
 
       - name: Normalize repository owner to lowercase
         id: repo-owner
@@ -77,23 +85,17 @@ jobs:
           tags: |
             ghcr.io/${{ steps.repo-owner.outputs.owner }}/tomo-web:latest
             ghcr.io/${{ steps.repo-owner.outputs.owner }}/tomo-web:${{ steps.bump.outputs.version }}
-            ghcr.io/${{ steps.repo-owner.outputs.owner }}/tomo-web:${{ github.sha }}
+            ghcr.io/${{ steps.repo-owner.outputs.owner }}/tomo-web:${{ github.event.pull_request.merge_commit_sha || github.sha }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
-      - name: Commit and push bumped version
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Tag web release version (no direct push to protected main)
         run: |
+          TAG="web-v${{ steps.bump.outputs.version }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add web/package.json
-          if git diff --cached --quiet; then
-            echo "No version change to commit."
-            exit 0
-          fi
-          git commit -m "chore(web): bump version to ${{ steps.bump.outputs.version }} [skip ci]"
-          git pull --rebase origin "${{ github.ref_name }}"
-          git push origin "HEAD:${{ github.ref_name }}"
+          git tag -f "$TAG"
+          git push origin "refs/tags/$TAG"
 
   # ---------------------------------------------------------------------------
   # Job 2: Kích hoạt Portainer Stack Webhook (Kéo image web mới)
