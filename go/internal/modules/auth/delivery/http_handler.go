@@ -125,6 +125,10 @@ func (h *AuthHandler) CreateAPIKey(c *gin.Context) {
 
 	created, err := h.authService.CreateAPIKey(c.Request.Context(), adminUserID, req)
 	if err != nil {
+		if errors.Is(err, service.ErrAPIKeyLimitReached) {
+			response.BadRequest(c, err.Error(), err)
+			return
+		}
 		response.InternalServerError(c, "Failed to create API key", err)
 		return
 	}
@@ -178,4 +182,121 @@ func (h *AuthHandler) DeleteAPIKey(c *gin.Context) {
 	}
 
 	response.OK(c, "API key deleted", gin.H{"id": id, "deleted": true})
+}
+
+func (h *AuthHandler) UpdateAPIKey(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		response.BadRequest(c, "Missing API key id", nil)
+		return
+	}
+	var req dto.UpdateAPIKeyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid update API key request", err)
+		return
+	}
+
+	updated, err := h.authService.UpdateAPIKey(c.Request.Context(), id, req)
+	if err != nil {
+		if errors.Is(err, service.ErrAPIKeyNotFound) {
+			response.NotFound(c, "API key not found")
+			return
+		}
+		response.BadRequest(c, err.Error(), err)
+		return
+	}
+
+	response.OK(c, "API key updated", updated)
+}
+
+func (h *AuthHandler) RotateAPIKey(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		response.BadRequest(c, "Missing API key id", nil)
+		return
+	}
+
+	rotated, err := h.authService.RotateAPIKey(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, service.ErrAPIKeyNotFound) {
+			response.NotFound(c, "API key not found")
+			return
+		}
+		response.InternalServerError(c, "Failed to rotate API key", err)
+		return
+	}
+
+	response.OK(c, "API key rotated", rotated)
+}
+
+func (h *AuthHandler) GetAPIKeyConfig(c *gin.Context) {
+	scheme := "http"
+	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	reqBase := ""
+	if host := strings.TrimSpace(c.Request.Host); host != "" {
+		prefix := "/api/v1"
+		if strings.HasPrefix(c.Request.URL.Path, "/go/api/v1") {
+			prefix = "/go/api/v1"
+		}
+		reqBase = scheme + "://" + host + prefix
+	}
+	cfg := h.authService.GetAPIKeyConfig(reqBase)
+	response.OK(c, "API key configuration retrieved", cfg)
+}
+
+func (h *AuthHandler) VerifyAPIKey(c *gin.Context) {
+	var rawKey string
+	if c.Request.Method == "POST" && c.Request.ContentLength > 0 {
+		var req dto.VerifyAPIKeyRequest
+		if err := c.ShouldBindJSON(&req); err == nil {
+			rawKey = strings.TrimSpace(req.APIKey)
+			if rawKey == "" {
+				rawKey = strings.TrimSpace(req.Key)
+			}
+		}
+	}
+	if rawKey == "" {
+		rawKey = strings.TrimSpace(c.GetHeader(security.ApiKeyHeader))
+	}
+	if rawKey == "" {
+		rawKey = strings.TrimSpace(c.GetHeader(security.AgentApiKeyHeader))
+	}
+	if rawKey == "" {
+		authHeader := strings.TrimSpace(c.GetHeader(security.AuthorizationHeader))
+		if len(authHeader) >= len(security.ApiKeyAuthPrefix) && strings.EqualFold(authHeader[:len(security.ApiKeyAuthPrefix)], security.ApiKeyAuthPrefix) {
+			rawKey = strings.TrimSpace(authHeader[len(security.ApiKeyAuthPrefix):])
+		} else if len(authHeader) >= len(security.BearerPrefix) && strings.EqualFold(authHeader[:len(security.BearerPrefix)], security.BearerPrefix) {
+			rawKey = strings.TrimSpace(authHeader[len(security.BearerPrefix):])
+		}
+	}
+	if rawKey == "" {
+		rawKey = strings.TrimSpace(c.Query("api_key"))
+	}
+	if rawKey == "" {
+		rawKey = strings.TrimSpace(c.Query("token"))
+	}
+	if rawKey == "" {
+		response.Unauthorized(c, "API key is missing")
+		return
+	}
+
+	claims, err := h.authService.ValidateAPIKey(c.Request.Context(), rawKey)
+	if err != nil {
+		response.Unauthorized(c, "Invalid or expired API key")
+		return
+	}
+
+	response.OK(c, "API key is valid", dto.VerifyAPIKeyResponse{
+		Valid:     true,
+		KeyID:     claims.KeyID,
+		Name:      claims.Name,
+		KeyPrefix: claims.KeyPrefix,
+		UserID:    claims.UserID,
+		Email:     claims.Email,
+		Role:      claims.Role,
+		Scopes:    claims.Scopes,
+		ExpiresAt: claims.ExpiresAt,
+	})
 }

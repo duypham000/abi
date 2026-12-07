@@ -22,11 +22,18 @@ type Module struct {
 }
 
 func InitModule(db *gorm.DB, jwtManager *security.JWTManager) *Module {
+	return InitModuleWithConfig(db, jwtManager, service.APIKeySettings{
+		BootstrapKey: firstNonEmptyEnv("TOMO_ADMIN_API_KEY", "TOMO_API_KEY"),
+		MaxKeys:      100,
+	})
+}
+
+func InitModuleWithConfig(db *gorm.DB, jwtManager *security.JWTManager, settings service.APIKeySettings) *Module {
 	// Auto migrate entities
 	_ = db.AutoMigrate(&domain.User{}, &domain.RefreshToken{}, &domain.APIKey{})
 
 	userRepo := repository.NewUserRepository(db)
-	authService := service.NewAuthService(userRepo, jwtManager)
+	authService := service.NewAuthServiceWithSettings(userRepo, jwtManager, settings)
 	authHandler := delivery.NewAuthHandler(authService)
 
 	if jwtManager != nil {
@@ -37,7 +44,11 @@ func InitModule(db *gorm.DB, jwtManager *security.JWTManager) *Module {
 	seedDefaultAdmin(db)
 
 	// Optional deterministic bootstrap API key for admin/MCP automation
-	if bootstrapKey := firstNonEmptyEnv("TOMO_ADMIN_API_KEY", "TOMO_API_KEY"); bootstrapKey != "" {
+	bootstrapKey := strings.TrimSpace(settings.BootstrapKey)
+	if bootstrapKey == "" {
+		bootstrapKey = firstNonEmptyEnv("TOMO_ADMIN_API_KEY", "TOMO_API_KEY")
+	}
+	if bootstrapKey != "" {
 		_ = authService.EnsureBootstrapAPIKey(context.Background(), bootstrapKey)
 	}
 
@@ -95,24 +106,40 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 			protected.GET("/me", m.AuthHandler.GetMe)
 		}
 
+		// Public/key-authenticated API key verification (used by tomo-node & Settings test tool)
+		authGroup.POST("/api-keys/verify", m.AuthHandler.VerifyAPIKey)
+		authGroup.GET("/api-keys/verify", m.AuthHandler.VerifyAPIKey)
+
 		// Admin API Key management under /auth/api-keys
 		adminAuthKeys := authGroup.Group("/api-keys")
 		adminAuthKeys.Use(security.AuthMiddleware(jwtManager), security.RequireRoles(string(domain.RoleAdmin)))
 		{
+			adminAuthKeys.GET("/config", m.AuthHandler.GetAPIKeyConfig)
 			adminAuthKeys.GET("", m.AuthHandler.ListAPIKeys)
 			adminAuthKeys.POST("", m.AuthHandler.CreateAPIKey)
+			adminAuthKeys.PATCH("/:id", m.AuthHandler.UpdateAPIKey)
+			adminAuthKeys.PUT("/:id", m.AuthHandler.UpdateAPIKey)
+			adminAuthKeys.POST("/:id/rotate", m.AuthHandler.RotateAPIKey)
 			adminAuthKeys.POST("/:id/revoke", m.AuthHandler.RevokeAPIKey)
 			adminAuthKeys.PATCH("/:id/revoke", m.AuthHandler.RevokeAPIKey)
 			adminAuthKeys.DELETE("/:id", m.AuthHandler.DeleteAPIKey)
 		}
 	}
 
+	// Public/key-authenticated API key verification under /admin/api-keys/verify
+	router.POST("/admin/api-keys/verify", m.AuthHandler.VerifyAPIKey)
+	router.GET("/admin/api-keys/verify", m.AuthHandler.VerifyAPIKey)
+
 	// Admin API Key management under /admin/api-keys
 	adminGroup := router.Group("/admin/api-keys")
 	adminGroup.Use(security.AuthMiddleware(jwtManager), security.RequireRoles(string(domain.RoleAdmin)))
 	{
+		adminGroup.GET("/config", m.AuthHandler.GetAPIKeyConfig)
 		adminGroup.GET("", m.AuthHandler.ListAPIKeys)
 		adminGroup.POST("", m.AuthHandler.CreateAPIKey)
+		adminGroup.PATCH("/:id", m.AuthHandler.UpdateAPIKey)
+		adminGroup.PUT("/:id", m.AuthHandler.UpdateAPIKey)
+		adminGroup.POST("/:id/rotate", m.AuthHandler.RotateAPIKey)
 		adminGroup.POST("/:id/revoke", m.AuthHandler.RevokeAPIKey)
 		adminGroup.PATCH("/:id/revoke", m.AuthHandler.RevokeAPIKey)
 		adminGroup.DELETE("/:id", m.AuthHandler.DeleteAPIKey)

@@ -15,6 +15,7 @@ import (
 	"tomo-backend/internal/infrastructure/security"
 	"tomo-backend/internal/modules/agent"
 	"tomo-backend/internal/modules/auth"
+	authservice "tomo-backend/internal/modules/auth/service"
 	"tomo-backend/internal/modules/docs"
 	"tomo-backend/internal/modules/github"
 	"tomo-backend/internal/modules/mcp"
@@ -45,7 +46,15 @@ func main() {
 	jwtManager := security.NewJWTManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 
 	// 5. Initialize Modular Monolith Modules
-	authModule := auth.InitModule(db, jwtManager)
+	authModule := auth.InitModuleWithConfig(db, jwtManager, authservice.APIKeySettings{
+		BootstrapKey:      cfg.TomoAdminAPIKey,
+		DefaultTTLDays:    cfg.APIKeyDefaultTTLDays,
+		MaxKeys:           cfg.APIKeyMaxCount,
+		EnforceScopes:     cfg.APIKeyEnforceScopes,
+		PublicGoBaseURL:   cfg.PublicGoBaseURL,
+		PublicNodeBaseURL: cfg.PublicNodeBaseURL,
+		NodeWsURL:         cfg.NodeWsURL,
+	})
 	docsModule := docs.InitModule(db, cfg.YjsSecret, cfg.NodeWsURL)
 	githubModule := github.InitModule(db, cfg.GitHubAPIBaseURL, cfg.WorkspaceRoot, cfg.CacheTTLHours)
 

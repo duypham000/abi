@@ -64,6 +64,7 @@ func AuthMiddleware(jwtManager *JWTManager) gin.HandlerFunc {
 			c.Set(CtxUserRole, claims.Role)
 			c.Set(CtxAuthMethod, "api_key")
 			c.Set(CtxApiKeyID, claims.KeyID)
+			c.Set(CtxApiKeyScopes, claims.Scopes)
 			c.Next()
 			return
 		}
@@ -87,6 +88,7 @@ func AuthMiddleware(jwtManager *JWTManager) gin.HandlerFunc {
 			c.Set(CtxUserRole, claims.Role)
 			c.Set(CtxAuthMethod, "api_key")
 			c.Set(CtxApiKeyID, claims.KeyID)
+			c.Set(CtxApiKeyScopes, claims.Scopes)
 			c.Next()
 			return
 		}
@@ -100,6 +102,7 @@ func AuthMiddleware(jwtManager *JWTManager) gin.HandlerFunc {
 					c.Set(CtxUserRole, apiClaims.Role)
 					c.Set(CtxAuthMethod, "api_key")
 					c.Set(CtxApiKeyID, apiClaims.KeyID)
+					c.Set(CtxApiKeyScopes, apiClaims.Scopes)
 					c.Next()
 					return
 				}
@@ -143,6 +146,30 @@ func RequireRoles(allowedRoles ...string) gin.HandlerFunc {
 		}
 
 		response.Forbidden(c, "Permission denied: insufficient privileges")
+		c.Abort()
+	}
+}
+
+// RequireScopes enforces API key scopes when enforce is true and the request
+// was authenticated using an API key. JWT-authenticated requests are unaffected.
+func RequireScopes(enforce bool, required ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !enforce {
+			c.Next()
+			return
+		}
+		authMethod, _ := c.Get(CtxAuthMethod)
+		if authMethod != "api_key" {
+			c.Next()
+			return
+		}
+		rawScopes, _ := c.Get(CtxApiKeyScopes)
+		scopes, _ := rawScopes.([]string)
+		if HasAnyScope(scopes, required...) {
+			c.Next()
+			return
+		}
+		response.Forbidden(c, "Permission denied: API key lacks required scope")
 		c.Abort()
 	}
 }

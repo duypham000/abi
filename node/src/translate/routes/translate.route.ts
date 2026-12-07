@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { config } from '../../config.js';
+import { createApiKeyGuard } from '../../auth/apiKeyAuth.js';
 import { translate } from '../controllers/translate.controller.js';
 
 /**
@@ -13,6 +14,10 @@ export default async function translateRoutes(fastify: FastifyInstance): Promise
     max: config.rateLimit.max,
     timeWindow: config.rateLimit.windowMs,
   });
+
+  if (config.apiKey.translateRequireApiKey) {
+    fastify.addHook('preHandler', createApiKeyGuard({ required: true, scope: 'translate' }));
+  }
 
   fastify.get(
     '/translate',
