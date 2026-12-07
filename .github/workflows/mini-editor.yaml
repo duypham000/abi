@@ -1,13 +1,11 @@
 name: Mini Editor CI/CD
 
-# Trigger when a Pull Request (MR) is merged into main, or on manual dispatch
+# Trigger when an MR is merged into protected main, or on manual dispatch
 # Only triggers when changes are made within the mini-editor folder
 on:
-  pull_request:
+  push:
     branches:
       - main
-    types:
-      - closed
     paths:
       - 'mini-editor/**'
       - '.github/workflows/mini-editor.yaml'
@@ -15,10 +13,11 @@ on:
 
 permissions:
   contents: write
+  pull-requests: read
 
 # Cancel redundant builds for the same ref if newer commits arrive
 concurrency:
-  group: mini-editor-${{ github.event.pull_request.head.ref || github.ref }}
+  group: mini-editor-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +26,6 @@ jobs:
   # ---------------------------------------------------------------------------
   windows:
     name: Build Desktop App (Windows)
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     runs-on: windows-latest
     defaults:
       run:
@@ -37,7 +35,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
           fetch-tags: true
 
       - name: Setup pnpm
@@ -67,10 +64,14 @@ jobs:
         name: Sync and auto-increment patch version from MR branch
         shell: bash
         env:
-          MR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          MR_BRANCH=$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+            | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const pr=Array.isArray(d)&&(d.find(p=>p.merged_at)||d[0]); process.stdout.write(pr&&pr.head&&pr.head.ref ? pr.head.ref : '');" 2>/dev/null || true)
           REF="${MR_BRANCH:-${GITHUB_REF_NAME}}"
-          echo "Processing ref: $REF"
+          echo "Resolved MR branch: '${MR_BRANCH}', processing ref: '${REF}'"
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             # Explicit tag push (e.g. v0.2.0 or mini-editor-v0.2.0): use tag version as-is
@@ -170,7 +171,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          target_commitish: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           name: ${{ steps.version.outputs.release_title }}
           files: mini-editor/src-tauri/target/release/bundle/nsis/*.exe
           generate_release_notes: true
