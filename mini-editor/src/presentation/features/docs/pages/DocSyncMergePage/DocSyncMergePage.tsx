@@ -1,7 +1,7 @@
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { Button, Tag, message, Input } from "antd";
+import { Button, Tag, message, Input, Segmented, Switch } from "antd";
 import { Check, GitCompare, ChevronsRight, ChevronsLeft, Edit3 } from "lucide-react";
 import { type AppDispatch, type RootState } from "@/presentation/store";
 import { clearDocSyncConflict, selectDocSyncConflict } from "@/presentation/store/docsSlice";
@@ -10,74 +10,44 @@ import { saveDocLocally, getDocSyncSnapshot } from "@/infrastructure/tauri/docCa
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { useLayoutManager } from "@/presentation/layout/golden/useLayoutManager";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
-import { diffLinesLCS, formatJsonText } from "@/presentation/features/git/utils/diffEngine";
-import type { DocStatus } from "@/core/interfaces/docs";
+import { formatJsonText } from "@/presentation/features/git/utils/diffEngine";
+import {
+  assembleLineMerge,
+  buildLineMergeModel,
+  type HunkChoice,
+  type WordDiffPart,
+} from "@/presentation/features/git/utils/conflictMergeEngine";
+import {
+  assembleDoc3WayMerge,
+  buildDoc3WayMergeModel,
+  parseDocContentBlocks,
+  type DocMergeChoice,
+  type DocTitleChoice,
+} from "../../utils/docSyncMergeEngine";
+import { extractBlocksPlainText } from "../../utils/plainTextExtractor";
+import type { DocBaseSnapshot, DocDto, DocStatus } from "@/core/interfaces/docs";
 import "./DocSyncMergePage.scss";
 
-interface MergeHunk {
-  id: string;
-  type: "same" | "diff";
-  localLines: string[];
-  serverLines: string[];
-  localStartLine: number;
-  serverStartLine: number;
-}
+type MergeViewMode = "blocks" | "diff3" | "manual";
 
-function buildMergeHunks(localText: string, serverText: string): MergeHunk[] {
-  const { lines } = diffLinesLCS(localText, serverText);
-  const hunks: MergeHunk[] = [];
-  let idx = 0;
-  let localLine = 1;
-  let serverLine = 1;
-
-  while (idx < lines.length) {
-    const cur = lines[idx];
-    if (cur.type === "context") {
-      const sameLines: string[] = [];
-      const lStart = localLine;
-      const sStart = serverLine;
-      while (idx < lines.length && lines[idx].type === "context") {
-        sameLines.push(lines[idx].text);
-        localLine++;
-        serverLine++;
-        idx++;
-      }
-      hunks.push({
-        id: `same-${hunks.length}`,
-        type: "same",
-        localLines: sameLines,
-        serverLines: sameLines,
-        localStartLine: lStart,
-        serverStartLine: sStart,
-      });
-    } else {
-      const localLines: string[] = [];
-      const serverLines: string[] = [];
-      const lStart = localLine;
-      const sStart = serverLine;
-      while (idx < lines.length && lines[idx].type !== "context") {
-        const line = lines[idx];
-        if (line.type === "del") {
-          localLines.push(line.text);
-          localLine++;
-        } else if (line.type === "add") {
-          serverLines.push(line.text);
-          serverLine++;
-        }
-        idx++;
-      }
-      hunks.push({
-        id: `diff-${hunks.length}`,
-        type: "diff",
-        localLines,
-        serverLines,
-        localStartLine: lStart,
-        serverStartLine: sStart,
-      });
-    }
+function WordDiffInline({ parts, side }: { parts: WordDiffPart[]; side: "local" | "server" }) {
+  if (!parts || parts.length === 0) {
+    return <span style={{ opacity: 0.45, fontStyle: "italic" }}>(Trống)</span>;
   }
-
-  return hunks;
+  const bg = side === "local" ? "rgba(245, 158, 11, 0.28)" : "rgba(59, 130, 246, 0.28)";
+  return (
+    <>
+      {parts.map((p, idx) =>
+        p.changed ? (
+          <mark key={idx} style={{ backgroundColor: bg, color: "inherit", borderRadius: 2, padding: "0 2px" }}>
+            {p.text}
+          </mark>
+        ) : (
+          <span key={idx}>{p.text}</span>
+        )
+      )}
+    </>
+  );
 }
 
 interface DocSyncMergePageProps {
@@ -99,7 +69,41 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
 
   const localDoc = conflict?.localDoc ?? null;
   const serverDoc = conflict?.serverDoc ?? null;
+  const baseSnapshot = conflict?.baseSnapshot ?? null;
 
+  const localSnap = useMemo<DocBaseSnapshot | null>(
+    () =>
+      localDoc
+        ? {
+            title: localDoc.title || "Untitled",
+            content: localDoc.content ?? "[]",
+            status: localDoc.status ?? 0,
+          }
+        : null,
+    [localDoc]
+  );
+
+  const serverSnap = useMemo<DocBaseSnapshot | null>(
+    () =>
+      serverDoc
+        ? {
+            title: serverDoc.title || "Untitled",
+            content: serverDoc.content ?? "[]",
+            status: serverDoc.status ?? 0,
+          }
+        : null,
+    [serverDoc]
+  );
+
+  const blockModel = useMemo(
+    () => (localSnap && serverSnap ? buildDoc3WayMergeModel(baseSnapshot, localSnap, serverSnap) : null),
+    [baseSnapshot, localSnap, serverSnap]
+  );
+
+  const baseFormatted = useMemo(
+    () => formatJsonText(baseSnapshot?.content ?? "[]").formatted,
+    [baseSnapshot?.content]
+  );
   const localFormatted = useMemo(
     () => formatJsonText(localDoc?.content ?? "[]").formatted,
     [localDoc?.content]
@@ -109,62 +113,84 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
     [serverDoc?.content]
   );
 
-  const hunks = useMemo(
-    () => buildMergeHunks(localFormatted, serverFormatted),
-    [localFormatted, serverFormatted]
+  const lineModel = useMemo(
+    () =>
+      localDoc && serverDoc
+        ? buildLineMergeModel(baseSnapshot ? baseFormatted : "", localFormatted, serverFormatted)
+        : null,
+    [localDoc, serverDoc, baseSnapshot, baseFormatted, localFormatted, serverFormatted]
   );
 
-  const [hunkChoices, setHunkChoices] = useState<Record<string, "local" | "server">>({});
+  const [viewMode, setViewMode] = useState<MergeViewMode>("blocks");
+  const [onlyConflicts, setOnlyConflicts] = useState(false);
+  const [blockChoices, setBlockChoices] = useState<Record<string, DocMergeChoice>>({});
+  const [lineChoices, setLineChoices] = useState<Record<string, HunkChoice>>({});
+  const [titleChoice, setTitleChoice] = useState<DocTitleChoice>("local");
   const [mergedTitle, setMergedTitle] = useState<string>(localDoc?.title ?? "Untitled");
   const [mergedStatus, setMergedStatus] = useState<DocStatus>(localDoc?.status ?? 0);
-  const [manualMode, setManualMode] = useState(false);
   const [manualText, setManualText] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (!conflict) return;
-    setMergedTitle(conflict.localDoc.title || "Untitled");
-    setMergedStatus(conflict.localDoc.status ?? 0);
-    setHunkChoices({});
-    setManualMode(false);
-  }, [conflict?.detectedAt]);
+    setMergedTitle(blockModel?.titleMerge.defaultValue || conflict.localDoc.title || "Untitled");
+    setMergedStatus(blockModel?.mergedStatus ?? conflict.localDoc.status ?? 0);
+    setTitleChoice("local");
+    setBlockChoices({});
+    setLineChoices({});
+    setViewMode("blocks");
+    setOnlyConflicts(false);
+  }, [conflict?.detectedAt, blockModel?.titleMerge.defaultValue, blockModel?.mergedStatus]);
 
-  const mergedContentFormatted = useMemo(() => {
-    const out: string[] = [];
-    for (const h of hunks) {
-      if (h.type === "same") {
-        out.push(...h.localLines);
-      } else {
-        const choice = hunkChoices[h.id] ?? "local";
-        out.push(...(choice === "local" ? h.localLines : h.serverLines));
-      }
-    }
-    return out.join("\n");
-  }, [hunks, hunkChoices]);
+  const assembledBlockContent = useMemo(() => {
+    if (!blockModel) return localFormatted;
+    const snap = assembleDoc3WayMerge(blockModel, titleChoice, blockChoices);
+    return formatJsonText(snap.content ?? "[]").formatted;
+  }, [blockModel, titleChoice, blockChoices, localFormatted]);
 
-  const toggleManualMode = () => {
-    if (!manualMode) {
-      setManualText(mergedContentFormatted);
+  const assembledLineContent = useMemo(() => {
+    if (!lineModel) return localFormatted;
+    return assembleLineMerge(lineModel, lineChoices);
+  }, [lineModel, lineChoices, localFormatted]);
+
+  const handleViewModeChange = (next: MergeViewMode) => {
+    if (next === "manual" && viewMode !== "manual") {
+      setManualText(viewMode === "blocks" ? assembledBlockContent : assembledLineContent);
     }
-    setManualMode((prev) => !prev);
+    setViewMode(next);
   };
 
-  const applyAll = useCallback((side: "local" | "server") => {
-    if (!conflict) return;
-    const nextChoices: Record<string, "local" | "server"> = {};
-    for (const h of hunks) {
-      if (h.type === "diff") {
-        nextChoices[h.id] = side;
+  const applyAll = useCallback(
+    (side: "local" | "server") => {
+      if (!conflict) return;
+      if (blockModel) {
+        const nextBlocks: Record<string, DocMergeChoice> = {};
+        for (const item of blockModel.items) {
+          if (item.status === "conflict") {
+            nextBlocks[item.id] = side;
+          }
+        }
+        setBlockChoices(nextBlocks);
       }
-    }
-    setHunkChoices(nextChoices);
-    const chosen = side === "local" ? conflict.localDoc : conflict.serverDoc;
-    setMergedTitle(chosen.title || "Untitled");
-    setMergedStatus(chosen.status ?? 0);
-    if (manualMode) {
-      setManualText(side === "local" ? localFormatted : serverFormatted);
-    }
-  }, [conflict, hunks, manualMode, localFormatted, serverFormatted]);
+      if (lineModel) {
+        const nextLines: Record<string, HunkChoice> = {};
+        for (const chunk of lineModel.chunks) {
+          if (chunk.kind === "conflict") {
+            nextLines[chunk.id] = side === "local" ? "ours" : "theirs";
+          }
+        }
+        setLineChoices(nextLines);
+      }
+      const chosen = side === "local" ? conflict.localDoc : conflict.serverDoc;
+      setTitleChoice(side);
+      setMergedTitle(chosen.title || "Untitled");
+      setMergedStatus(chosen.status ?? 0);
+      if (viewMode === "manual") {
+        setManualText(side === "local" ? localFormatted : serverFormatted);
+      }
+    },
+    [conflict, blockModel, lineModel, viewMode, localFormatted, serverFormatted]
+  );
 
   const handleCloseTab = useCallback(() => {
     if (panelMode) {
@@ -176,7 +202,12 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
 
   const handleCompleted = async () => {
     if (!localDoc || !serverDoc) return;
-    const rawResult = manualMode ? manualText : mergedContentFormatted;
+    const rawResult =
+      viewMode === "manual"
+        ? manualText
+        : viewMode === "blocks"
+          ? assembledBlockContent
+          : assembledLineContent;
 
     let normalizedContent = rawResult;
     try {
@@ -187,16 +218,17 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
       }
       normalizedContent = JSON.stringify(parsed);
     } catch {
-      message.error("JSON ở cột Kết quả không hợp lệ. Vui lòng kiểm tra lại trước khi bấm Completed.");
+      message.error("JSON kết quả không hợp lệ. Vui lòng kiểm tra lại trước khi bấm Completed.");
       return;
     }
 
     setIsSaving(true);
     try {
+      const plainText = extractBlocksPlainText(parseDocContentBlocks(normalizedContent));
       const reqBody = {
         title: mergedTitle.trim() || "Untitled",
         content: normalizedContent,
-        plainText: localDoc.plainText ?? null,
+        plainText,
         metadata: localDoc.metadata ?? serverDoc.metadata ?? null,
         lastSync: new Date().toISOString(),
         status: mergedStatus,
@@ -210,27 +242,34 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
       }
 
       const updated = await updateDoc({ id: docId, body: reqBody }).unwrap();
+      let finalDoc: DocDto;
       if (isTauri()) {
         const snap = await getDocSyncSnapshot(docId);
-        dispatch(
-          docsApi.util.upsertQueryData("getDocById", docId, {
-            ...(snap?.doc ?? updated),
-            remoteStatus: "online",
-            remoteDiff: null,
-          })
-        );
+        finalDoc = {
+          ...(snap?.doc ?? updated),
+          id: docId,
+          remoteStatus: updated.remoteStatus ?? "online",
+          remoteDiff: null,
+        };
       } else {
-        dispatch(
-          docsApi.util.upsertQueryData("getDocById", docId, {
-            ...updated,
-            remoteStatus: "online",
-            remoteDiff: null,
-          })
+        finalDoc = {
+          ...updated,
+          id: docId,
+          remoteStatus: "online",
+          remoteDiff: null,
+        };
+      }
+
+      dispatch(docsApi.util.upsertQueryData("getDocById", docId, finalDoc));
+      dispatch(clearDocSyncConflict(docId));
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("tomo:doc-sync-merged", { detail: { docId, doc: finalDoc } })
         );
       }
 
-      dispatch(clearDocSyncConflict(docId));
-      message.success("Đã đồng bộ và lưu bản kết quả thành công!");
+      message.success("Đã giải quyết xung đột và đồng bộ thành công!");
       handleCloseTab();
     } catch (err: unknown) {
       message.error("Lưu bản đồng bộ thất bại: " + String((err as { message?: string })?.message || err));
@@ -239,7 +278,7 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
     }
   };
 
-  if (!conflict || !localDoc || !serverDoc) {
+  if (!conflict || !localDoc || !serverDoc || !blockModel || !lineModel) {
     return (
       <div className="doc-sync-merge">
         <div className="doc-sync-merge__empty">
@@ -251,33 +290,65 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
     );
   }
 
-  const diffCount = hunks.filter((h) => h.type === "diff").length;
+  const activeConflictCount =
+    viewMode === "diff3" ? lineModel.conflictCount : blockModel.conflictCount;
+  const activeAutoMergedCount =
+    viewMode === "diff3" ? lineModel.autoMergedCount : blockModel.autoMergedCount;
   const titleDiffers = localDoc.title !== serverDoc.title;
+
+  const visibleBlocks = onlyConflicts
+    ? blockModel.items.filter((i) => i.status === "conflict")
+    : blockModel.items;
+  const visibleChunks = onlyConflicts
+    ? lineModel.chunks.filter((c) => c.kind === "conflict")
+    : lineModel.chunks;
 
   return (
     <div className="doc-sync-merge">
       <div className="doc-sync-merge__header">
         <div className="doc-sync-merge__title-group">
           <GitCompare size={18} />
-          <h2>Đồng bộ tài liệu: {localDoc.title || `Doc #${docId}`}</h2>
-          <Tag color={diffCount > 0 ? "orange" : "green"}>{diffCount} đoạn khác biệt</Tag>
+          <h2>Merge 3-Way: {localDoc.title || `Doc #${docId}`}</h2>
+          <Tag color={activeConflictCount > 0 ? "red" : "green"}>
+            {activeConflictCount} xung đột
+          </Tag>
+          {activeAutoMergedCount > 0 && (
+            <Tag color="cyan">{activeAutoMergedCount} tự động gộp</Tag>
+          )}
+          {!baseSnapshot && (
+            <Tag color="default">Chưa có base cũ</Tag>
+          )}
         </div>
 
         <div className="doc-sync-merge__actions">
+          {viewMode !== "manual" && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, marginRight: 6 }}>
+              <Switch size="small" checked={onlyConflicts} onChange={setOnlyConflicts} />
+              Chỉ xung đột
+            </span>
+          )}
+          <Segmented
+            size="small"
+            value={viewMode}
+            onChange={(val) => handleViewModeChange(val as MergeViewMode)}
+            options={[
+              { label: "Theo nội dung", value: "blocks" },
+              { label: "Theo dòng (Diff3)", value: "diff3" },
+              {
+                label: (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Edit3 size={12} /> Sửa tay
+                  </span>
+                ),
+                value: "manual",
+              },
+            ]}
+          />
           <Button size="small" onClick={() => applyAll("local")} disabled={isSaving}>
-            Dùng tất cả Local (&gt;&gt;)
+            Tất cả Local (&gt;&gt;)
           </Button>
           <Button size="small" onClick={() => applyAll("server")} disabled={isSaving}>
-            (&lt;&lt;) Dùng tất cả Server
-          </Button>
-          <Button
-            size="small"
-            icon={<Edit3 size={13} />}
-            type={manualMode ? "default" : "text"}
-            onClick={toggleManualMode}
-            disabled={isSaving}
-          >
-            {manualMode ? "Xem theo dòng" : "Sửa tay"}
+            (&lt;&lt;) Tất cả Server
           </Button>
           <Button
             type="primary"
@@ -299,7 +370,10 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
             </span>
             <button
               className={`doc-sync-merge__pick-btn ${mergedTitle === localDoc.title ? "is-active" : ""}`}
-              onClick={() => setMergedTitle(localDoc.title)}
+              onClick={() => {
+                setTitleChoice("local");
+                setMergedTitle(localDoc.title);
+              }}
             >
               &gt;&gt;
             </button>
@@ -315,7 +389,10 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
           <div className="doc-sync-merge__meta-cell">
             <button
               className={`doc-sync-merge__pick-btn ${mergedTitle === serverDoc.title ? "is-active" : ""}`}
-              onClick={() => setMergedTitle(serverDoc.title)}
+              onClick={() => {
+                setTitleChoice("server");
+                setMergedTitle(serverDoc.title);
+              }}
             >
               &lt;&lt;
             </button>
@@ -332,7 +409,7 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
           <Tag color="gold">Bản trên máy</Tag>
         </div>
         <div className="doc-sync-merge__col-header">
-          <span>Kết quả (Merged)</span>
+          <span>Kết quả (Merged 3-Way)</span>
           <Tag color="green">Bản sẽ lưu</Tag>
         </div>
         <div className="doc-sync-merge__col-header">
@@ -341,59 +418,210 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
         </div>
       </div>
 
-      {manualMode ? (
+      {viewMode === "manual" ? (
         <div className="doc-sync-merge__manual-editor">
           <textarea value={localFormatted} readOnly />
           <textarea value={manualText} onChange={(e) => setManualText(e.target.value)} />
           <textarea value={serverFormatted} readOnly />
         </div>
-      ) : (
+      ) : viewMode === "blocks" ? (
         <div className="doc-sync-merge__body">
-          {hunks.map((hunk) => {
-            const choice = hunkChoices[hunk.id] ?? "local";
-            const resultLines = hunk.type === "same"
-              ? hunk.localLines
-              : choice === "local"
-                ? hunk.localLines
-                : hunk.serverLines;
+          {visibleBlocks.map((item, idx) => {
+            const isConflict = item.status === "conflict";
+            const choice = blockChoices[item.id] ?? "local";
+
+            const autoLabel =
+              item.status === "auto-local"
+                ? "Tự giữ Local"
+                : item.status === "auto-server"
+                  ? "Tự lấy Server"
+                  : item.status === "auto-merged"
+                    ? "Tự gộp theo dòng"
+                    : null;
+
+            const resultText =
+              item.status === "unchanged" || item.status === "auto-local"
+                ? item.localPreview
+                : item.status === "auto-server"
+                  ? item.serverPreview
+                  : item.status === "auto-merged"
+                    ? (item.mergedBlocks ?? []).map((b) =>
+                        typeof b?.content === "string"
+                          ? b.content
+                          : Array.isArray(b?.content)
+                            ? b.content.map((c: { text?: string }) => c?.text ?? "").join("")
+                            : ""
+                      ).join("\n")
+                    : choice === "local"
+                      ? item.localPreview
+                      : choice === "server"
+                        ? item.serverPreview
+                        : [item.localPreview, item.serverPreview].filter(Boolean).join("\n---\n");
 
             return (
               <div
-                key={hunk.id}
-                className={`doc-sync-merge__hunk-row ${hunk.type === "diff" ? "is-diff" : ""}`}
+                key={item.id}
+                className={`doc-sync-merge__hunk-row ${isConflict ? "is-diff" : ""}`}
               >
                 {/* Left: Local */}
-                <div className={`doc-sync-merge__pane doc-sync-merge__pane--local ${hunk.type === "diff" ? "is-diff" : ""}`}>
-                  {hunk.type === "diff" && (
+                <div className={`doc-sync-merge__pane doc-sync-merge__pane--local ${isConflict ? "is-diff" : ""}`}>
+                  {isConflict && (
                     <div className="doc-sync-merge__hunk-toolbar">
-                      <span>Local ({hunk.localLines.length} dòng)</span>
+                      <span>Local ({item.blockType})</span>
                       <button
                         className={`doc-sync-merge__pick-btn ${choice === "local" ? "is-active" : ""}`}
-                        onClick={() => setHunkChoices((prev) => ({ ...prev, [hunk.id]: "local" }))}
-                        title="Dùng bản Local (&gt;&gt;)"
+                        onClick={() => setBlockChoices((prev) => ({ ...prev, [item.id]: "local" }))}
                       >
                         Dùng Local <ChevronsRight size={12} />
                       </button>
                     </div>
                   )}
-                  {hunk.localLines.map((line, i) => (
+                  <div className="doc-sync-merge__line">
+                    <span className="doc-sync-merge__line-num">{idx + 1}</span>
+                    <span className="doc-sync-merge__line-text" style={{ whiteSpace: "pre-wrap" }}>
+                      {isConflict ? (
+                        <WordDiffInline parts={item.wordDiff.oursParts} side="local" />
+                      ) : (
+                        item.localPreview || " "
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Center: Merged Result */}
+                <div className={`doc-sync-merge__pane doc-sync-merge__pane--result ${isConflict ? "is-diff" : ""}`}>
+                  {isConflict ? (
+                    <div className="doc-sync-merge__hunk-toolbar">
+                      <span>Xung đột:</span>
+                      <div style={{ display: "inline-flex", gap: 4 }}>
+                        <Tag color={choice === "local" ? "gold" : choice === "server" ? "blue" : "purple"} style={{ margin: 0 }}>
+                          {choice === "local" ? "Local" : choice === "server" ? "Server" : "Cả hai"}
+                        </Tag>
+                        <button
+                          className={`doc-sync-merge__pick-btn ${choice === "both" ? "is-active" : ""}`}
+                          onClick={() => setBlockChoices((prev) => ({ ...prev, [item.id]: "both" }))}
+                        >
+                          Giữ cả hai
+                        </button>
+                      </div>
+                    </div>
+                  ) : autoLabel ? (
+                    <div className="doc-sync-merge__hunk-toolbar">
+                      <Tag color="cyan" style={{ margin: 0 }}>{autoLabel}</Tag>
+                    </div>
+                  ) : null}
+                  <div className="doc-sync-merge__line">
+                    <span className="doc-sync-merge__line-num">{idx + 1}</span>
+                    <span className="doc-sync-merge__line-text" style={{ whiteSpace: "pre-wrap" }}>
+                      {resultText || " "}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Right: Server */}
+                <div className={`doc-sync-merge__pane doc-sync-merge__pane--server ${isConflict ? "is-diff" : ""}`}>
+                  {isConflict && (
+                    <div className="doc-sync-merge__hunk-toolbar">
+                      <button
+                        className={`doc-sync-merge__pick-btn ${choice === "server" ? "is-active" : ""}`}
+                        onClick={() => setBlockChoices((prev) => ({ ...prev, [item.id]: "server" }))}
+                      >
+                        <ChevronsLeft size={12} /> Dùng Server
+                      </button>
+                      <span>Server ({item.blockType})</span>
+                    </div>
+                  )}
+                  <div className="doc-sync-merge__line">
+                    <span className="doc-sync-merge__line-num">{idx + 1}</span>
+                    <span className="doc-sync-merge__line-text" style={{ whiteSpace: "pre-wrap" }}>
+                      {isConflict ? (
+                        <WordDiffInline parts={item.wordDiff.theirsParts} side="server" />
+                      ) : (
+                        item.serverPreview || " "
+                      )}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="doc-sync-merge__body">
+          {visibleChunks.map((chunk) => {
+            if (chunk.kind === "ok") {
+              return (
+                <div key={chunk.id} className="doc-sync-merge__hunk-row">
+                  <div className="doc-sync-merge__pane doc-sync-merge__pane--local">
+                    {chunk.lines.map((line, i) => (
+                      <div key={i} className="doc-sync-merge__line">
+                        <span className="doc-sync-merge__line-num">{i + 1}</span>
+                        <span className="doc-sync-merge__line-text">{line || " "}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="doc-sync-merge__pane doc-sync-merge__pane--result">
+                    {chunk.autoMergedFrom && (
+                      <div className="doc-sync-merge__hunk-toolbar">
+                        <Tag color="cyan" style={{ margin: 0 }}>
+                          {chunk.autoMergedFrom === "ours" ? "Tự giữ Local" : "Tự lấy Server"}
+                        </Tag>
+                      </div>
+                    )}
+                    {chunk.lines.map((line, i) => (
+                      <div key={i} className="doc-sync-merge__line">
+                        <span className="doc-sync-merge__line-num">{i + 1}</span>
+                        <span className="doc-sync-merge__line-text">{line || " "}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="doc-sync-merge__pane doc-sync-merge__pane--server">
+                    {chunk.lines.map((line, i) => (
+                      <div key={i} className="doc-sync-merge__line">
+                        <span className="doc-sync-merge__line-num">{i + 1}</span>
+                        <span className="doc-sync-merge__line-text">{line || " "}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
+
+            const choice = lineChoices[chunk.id] ?? "ours";
+            const resultLines =
+              choice === "ours"
+                ? chunk.ours
+                : choice === "theirs"
+                  ? chunk.theirs
+                  : [...chunk.ours, ...chunk.theirs];
+
+            return (
+              <div key={chunk.id} className="doc-sync-merge__hunk-row is-diff">
+                <div className="doc-sync-merge__pane doc-sync-merge__pane--local is-diff">
+                  <div className="doc-sync-merge__hunk-toolbar">
+                    <span>Local ({chunk.ours.length} dòng)</span>
+                    <button
+                      className={`doc-sync-merge__pick-btn ${choice === "ours" ? "is-active" : ""}`}
+                      onClick={() => setLineChoices((prev) => ({ ...prev, [chunk.id]: "ours" }))}
+                    >
+                      Dùng Local <ChevronsRight size={12} />
+                    </button>
+                  </div>
+                  {chunk.ours.map((line, i) => (
                     <div key={i} className="doc-sync-merge__line">
-                      <span className="doc-sync-merge__line-num">{hunk.localStartLine + i}</span>
+                      <span className="doc-sync-merge__line-num">{i + 1}</span>
                       <span className="doc-sync-merge__line-text">{line || " "}</span>
                     </div>
                   ))}
                 </div>
 
-                {/* Center: Merged Result */}
-                <div className={`doc-sync-merge__pane doc-sync-merge__pane--result ${hunk.type === "diff" ? "is-diff" : ""}`}>
-                  {hunk.type === "diff" && (
-                    <div className="doc-sync-merge__hunk-toolbar">
-                      <span>Đang chọn:</span>
-                      <Tag color={choice === "local" ? "gold" : "blue"} style={{ margin: 0 }}>
-                        {choice === "local" ? "Local (>>)" : "Server (<<)"}
-                      </Tag>
-                    </div>
-                  )}
+                <div className="doc-sync-merge__pane doc-sync-merge__pane--result is-diff">
+                  <div className="doc-sync-merge__hunk-toolbar">
+                    <span>Xung đột #{chunk.index}:</span>
+                    <Tag color={choice === "ours" ? "gold" : choice === "theirs" ? "blue" : "purple"} style={{ margin: 0 }}>
+                      {choice === "ours" ? "Local" : choice === "theirs" ? "Server" : "Cả hai"}
+                    </Tag>
+                  </div>
                   {resultLines.map((line, i) => (
                     <div key={i} className="doc-sync-merge__line">
                       <span className="doc-sync-merge__line-num">{i + 1}</span>
@@ -402,23 +630,19 @@ export default function DocSyncMergePage({ panelMode, docIdProp }: DocSyncMergeP
                   ))}
                 </div>
 
-                {/* Right: Server */}
-                <div className={`doc-sync-merge__pane doc-sync-merge__pane--server ${hunk.type === "diff" ? "is-diff" : ""}`}>
-                  {hunk.type === "diff" && (
-                    <div className="doc-sync-merge__hunk-toolbar">
-                      <button
-                        className={`doc-sync-merge__pick-btn ${choice === "server" ? "is-active" : ""}`}
-                        onClick={() => setHunkChoices((prev) => ({ ...prev, [hunk.id]: "server" }))}
-                        title="Dùng bản Server (&lt;&lt;)"
-                      >
-                        <ChevronsLeft size={12} /> Dùng Server
-                      </button>
-                      <span>Server ({hunk.serverLines.length} dòng)</span>
-                    </div>
-                  )}
-                  {hunk.serverLines.map((line, i) => (
+                <div className="doc-sync-merge__pane doc-sync-merge__pane--server is-diff">
+                  <div className="doc-sync-merge__hunk-toolbar">
+                    <button
+                      className={`doc-sync-merge__pick-btn ${choice === "theirs" ? "is-active" : ""}`}
+                      onClick={() => setLineChoices((prev) => ({ ...prev, [chunk.id]: "theirs" }))}
+                    >
+                      <ChevronsLeft size={12} /> Dùng Server
+                    </button>
+                    <span>Server ({chunk.theirs.length} dòng)</span>
+                  </div>
+                  {chunk.theirs.map((line, i) => (
                     <div key={i} className="doc-sync-merge__line">
-                      <span className="doc-sync-merge__line-num">{hunk.serverStartLine + i}</span>
+                      <span className="doc-sync-merge__line-num">{i + 1}</span>
                       <span className="doc-sync-merge__line-text">{line || " "}</span>
                     </div>
                   ))}

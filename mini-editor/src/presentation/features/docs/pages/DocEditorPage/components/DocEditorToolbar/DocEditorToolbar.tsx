@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
-import { Button, Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
+import { Input, Modal, Tooltip, Dropdown, Popover, Radio, Select, Switch } from "antd";
 import type { DeleteScope } from "@/infrastructure/api/docsApi";
+import type { DocBackendSyncStatus } from "@/core/interfaces/docs";
 import { confirmDeleteWithScope } from "@/presentation/components/ui/ConfirmDeleteModal/confirmDeleteModal";
 import type { InputRef, MenuProps } from "antd";
 import {
@@ -99,6 +100,14 @@ interface DocEditorToolbarProps {
   hasServerDiff?: boolean;
   onOpenSyncMerge?: () => void;
   onDismissServerDiff?: () => void;
+  backendSyncStatus?: DocBackendSyncStatus;
+  backendConflictCount?: number;
+  backendDiffInsertions?: number;
+  backendDiffDeletions?: number;
+  isCheckingBackendSync?: boolean;
+  isApplyingBackendSync?: boolean;
+  onBackendSyncClick?: () => void;
+  onCheckBackendSyncStatus?: () => void;
 }
 
 function formatSyncTime(iso: string | null | undefined): string {
@@ -176,9 +185,14 @@ export function DocEditorToolbar({
   onExport,
   onRestoreFromServer,
   isRestoringFromServer = false,
-  hasServerDiff = false,
-  onOpenSyncMerge,
-  onDismissServerDiff,
+  backendSyncStatus = "idle",
+  backendConflictCount = 0,
+  backendDiffInsertions = 0,
+  backendDiffDeletions = 0,
+  isCheckingBackendSync = false,
+  isApplyingBackendSync = false,
+  onBackendSyncClick,
+  onCheckBackendSyncStatus,
 }: DocEditorToolbarProps) {
   const titleInputRef = useRef<InputRef>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -326,11 +340,18 @@ export function DocEditorToolbar({
       disabled: isGitDisabled,
       onClick: handleGitAction,
     }] : []),
+    ...(onCheckBackendSyncStatus ? [{
+      key: "check-backend-sync-status",
+      label: isCheckingBackendSync ? "Đang kiểm tra Server…" : "Kiểm tra đồng bộ Server",
+      icon: isCheckingBackendSync ? <LoadingOutlined spin /> : <CloudSyncOutlined />,
+      disabled: isCheckingBackendSync || isApplyingBackendSync,
+      onClick: onCheckBackendSyncStatus,
+    }] : []),
     ...(onRestoreFromServer ? [{
       key: "restore-from-server",
       label: "Khôi phục từ Server",
       icon: <CloudDownloadOutlined />,
-      disabled: isRestoringFromServer,
+      disabled: isRestoringFromServer || isApplyingBackendSync,
       onClick: () =>
         Modal.confirm({
           title: "Khôi phục tài liệu từ Server?",
@@ -595,56 +616,70 @@ export function DocEditorToolbar({
 
         <span className="toolbar-divider" />
 
-        {onRestoreFromServer && (
-          <Popover
-            open={Boolean(hasServerDiff)}
-            placement="bottomRight"
-            trigger={[]}
-            content={
-              <div style={{ maxWidth: 270 }}>
-                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 10 }}>
-                  Phát hiện dữ liệu từ server có thay đổi, có đồng bộ dữ liệu?
-                </div>
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                  {onDismissServerDiff && (
-                    <Button size="small" onClick={onDismissServerDiff}>
-                      Để sau
-                    </Button>
-                  )}
-                  {onOpenSyncMerge && (
-                    <Button size="small" type="primary" onClick={onOpenSyncMerge}>
-                      Đồng bộ dữ liệu
-                    </Button>
-                  )}
-                </div>
-              </div>
-            }
-          >
-            <Tooltip title={hasServerDiff ? "Phát hiện thay đổi từ Server" : "Khôi phục từ Server"}>
+        {(onBackendSyncClick || onRestoreFromServer) && (() => {
+          const isBusy = isRestoringFromServer || isCheckingBackendSync || isApplyingBackendSync;
+          const isConflict = backendSyncStatus === "conflict";
+          const isBehind = backendSyncStatus === "behind";
+          const isMergeable = backendSyncStatus === "mergeable";
+          const isOutdated = isConflict || isBehind || isMergeable;
+
+          const diffSummary =
+            backendDiffInsertions > 0 || backendDiffDeletions > 0
+              ? ` (+${backendDiffInsertions}/-${backendDiffDeletions} dòng)`
+              : "";
+
+          const syncTooltip = isBusy
+            ? "Đang kiểm tra / đồng bộ với Server…"
+            : isConflict
+              ? `Xung đột ${backendConflictCount || 1} đoạn với Server — Nhấn để mở cửa sổ Merge`
+              : isBehind
+                ? `Server có bản cập nhật mới${diffSummary} — Nhấn để kéo về`
+                : isMergeable
+                  ? `Server có thay đổi khác dòng${diffSummary} (0 xung đột) — Nhấn để kéo & gộp`
+                  : backendSyncStatus === "ahead"
+                    ? "Bản trên máy đang mới hơn Server — Nhấn để kiểm tra lại"
+                    : backendSyncStatus === "synced"
+                      ? "Đã đồng bộ với Server — Nhấn để kiểm tra lại"
+                      : "Kiểm tra & đồng bộ từ Server";
+
+          const dotColor = isConflict
+            ? "#ef4444"
+            : isBehind
+              ? "#3b82f6"
+              : isMergeable
+                ? "#10b981"
+                : null;
+
+          return (
+            <Tooltip title={syncTooltip}>
               <button
-                className={`toolbar-btn${hasServerDiff ? " toolbar-btn--active" : ""}`}
-                style={hasServerDiff ? { position: "relative" } : undefined}
-                disabled={isRestoringFromServer}
+                className={`toolbar-btn${isOutdated ? " toolbar-btn--active" : ""}`}
+                style={{ position: "relative" }}
+                disabled={isBusy}
                 onClick={() => {
-                  if (hasServerDiff && onOpenSyncMerge) {
-                    onOpenSyncMerge();
+                  if (onBackendSyncClick) {
+                    onBackendSyncClick();
                     return;
                   }
-                  Modal.confirm({
-                    title: "Khôi phục tài liệu từ Server?",
-                    content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
-                    okText: "Khôi phục",
-                    cancelText: "Huỷ",
-                    onOk: () => onRestoreFromServer(),
-                  });
+                  if (onRestoreFromServer) {
+                    Modal.confirm({
+                      title: "Khôi phục tài liệu từ Server?",
+                      content: "Nội dung trên máy sẽ được ghi đè bằng bản lưu trên Server.",
+                      okText: "Khôi phục",
+                      cancelText: "Huỷ",
+                      onOk: () => onRestoreFromServer(),
+                    });
+                  }
                 }}
               >
-                {isRestoringFromServer ? (
+                {isBusy ? (
                   <LoadingOutlined className="toolbar-btn-icon" spin />
+                ) : isConflict ? (
+                  <WarningOutlined className="toolbar-btn-icon" style={{ color: "#ef4444" }} />
                 ) : (
                   <CloudDownloadOutlined className="toolbar-btn-icon" />
                 )}
-                {hasServerDiff && (
+                {dotColor && !isBusy && (
                   <span
                     style={{
                       position: "absolute",
@@ -653,14 +688,14 @@ export function DocEditorToolbar({
                       width: 7,
                       height: 7,
                       borderRadius: "50%",
-                      backgroundColor: "#f59e0b",
+                      backgroundColor: dotColor,
                     }}
                   />
                 )}
               </button>
             </Tooltip>
-          </Popover>
-        )}
+          );
+        })()}
 
         <Tooltip title={starred ? "Remove from favorites" : "Add to favorites"}>
           <button className="toolbar-btn" onClick={onStarToggle}>
