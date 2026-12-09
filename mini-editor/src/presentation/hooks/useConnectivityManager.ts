@@ -8,7 +8,7 @@
  *    then marks back "online".
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import type { AppDispatch } from "@/presentation/store";
 import {
@@ -20,20 +20,50 @@ import {
 import { pingServer } from "@/infrastructure/api/sessionBootstrap";
 import { replayOutbox } from "@/infrastructure/tauri/syncEngine";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
+import {
+  getLastHiddenAt,
+  isMainWindow,
+  isWindowActive,
+  subscribeMainWindowVisibility,
+} from "@/infrastructure/tauri/windowLifecycle";
 import { cacheDoc } from "@/infrastructure/tauri/docCacheService";
 import { githubApi } from "@/infrastructure/api/githubApi";
 import { docsApi } from "@/infrastructure/api/docsApi";
 
 const HEALTH_POLL_INTERVAL_MS = 15_000;
 const ONLINE_RECHECK_MS = 60_000; // recheck even when online (detect silent disconnect)
+const WAKE_RECHECK_MIN_HIDDEN_MS = 30_000;
 
 export function useConnectivityManager() {
   const dispatch = useDispatch<AppDispatch>();
   const connectivity = useSelector(selectConnectivity);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const syncRunning = useRef(false);
+  const [windowActive, setWindowActive] = useState<boolean>(() => isWindowActive());
+  const isMain = isMainWindow();
 
-  // ── 1. Health polling ──────────────────────────────────────────────────────
+  // Track main window hide/show so background polling pauses while in tray
+  useEffect(() => {
+    if (!isMain) return undefined;
+    return subscribeMainWindowVisibility((visible) => {
+      setWindowActive(visible);
+      if (visible) {
+        const hiddenAt = getLastHiddenAt();
+        const hiddenDuration = hiddenAt ? Date.now() - hiddenAt : 0;
+        if (hiddenDuration >= WAKE_RECHECK_MIN_HIDDEN_MS) {
+          void pingServer(4000).then((alive) => {
+            if (alive && (connectivity === "offline" || connectivity === "connection-lost")) {
+              dispatch(startReconnecting());
+            } else if (!alive && connectivity === "online") {
+              dispatch(connectionLost());
+            }
+          });
+        }
+      }
+    });
+  }, [isMain, connectivity, dispatch]);
+
+  // ── 1. Health polling (main window only, paused while hidden in tray) ─────
 
   useEffect(() => {
     const clearPoll = () => {
@@ -42,6 +72,11 @@ export function useConnectivityManager() {
         pollingRef.current = null;
       }
     };
+
+    if (!isMain || !windowActive) {
+      clearPoll();
+      return clearPoll;
+    }
 
     if (connectivity === "offline" || connectivity === "connection-lost") {
       // Fast polling while disconnected
@@ -70,7 +105,7 @@ export function useConnectivityManager() {
     }
 
     return clearPoll;
-  }, [connectivity, dispatch]);
+  }, [isMain, windowActive, connectivity, dispatch]);
 
   // ── 2. Reconnect → sync pipeline ──────────────────────────────────────────
 

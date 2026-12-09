@@ -8,6 +8,10 @@ import {
   type IAgentStoragePort,
 } from "@/core/interfaces/agent";
 import { getItem, removeItem, setItem } from "@/infrastructure/tauri/kvStore";
+import {
+  notifyResourceCacheKeys,
+  RESOURCE_CACHE_KEYS,
+} from "@/infrastructure/tauri/resourceCacheService";
 
 export const AGENT_STORAGE_KEYS = {
   sessions: "tomo_agent_sessions_v1",
@@ -50,6 +54,7 @@ export async function loadSessions(): Promise<AgentSession[]> {
 export async function saveSessions(sessions: AgentSession[]): Promise<void> {
   try {
     await setItem(AGENT_STORAGE_KEYS.sessions, JSON.stringify(sessions));
+    notifyResourceCacheKeys([RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED]);
   } catch {
     // ignore storage quota errors gracefully
   }
@@ -70,9 +75,11 @@ export async function saveActiveSessionId(
   try {
     if (!sessionId) {
       await removeItem(AGENT_STORAGE_KEYS.activeSessionId);
+      notifyResourceCacheKeys([RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED]);
       return;
     }
     await setItem(AGENT_STORAGE_KEYS.activeSessionId, sessionId);
+    notifyResourceCacheKeys([RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED]);
   } catch {
     // ignore storage errors
   }
@@ -101,6 +108,7 @@ export async function loadConfig(): Promise<AgentRuntimeConfig | null> {
 export async function saveConfig(config: AgentRuntimeConfig): Promise<void> {
   try {
     await setItem(AGENT_STORAGE_KEYS.config, JSON.stringify(config));
+    notifyResourceCacheKeys([RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED]);
   } catch {
     // ignore storage errors
   }
@@ -140,6 +148,7 @@ export async function clearAgentStorage(): Promise<void> {
     removeItem(AGENT_STORAGE_KEYS.checkpoints),
     removeItem(AGENT_STORAGE_KEYS.activeSessionId),
   ]);
+  notifyResourceCacheKeys([RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED]);
 }
 
 export const agentStorage: IAgentStoragePort = {

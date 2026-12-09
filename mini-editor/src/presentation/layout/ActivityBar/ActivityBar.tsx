@@ -24,10 +24,7 @@ import { useRef, useEffect } from "react";
 import type { DragSource } from "golden-layout";
 import { useAuth } from "@/presentation/features/auth/hooks/useAuth";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
-import {
-  preloadAgentPanel,
-  preloadWorkflowPanel,
-} from "@/presentation/features/agent/preloadAgentResources";
+import { warmAgentIntent } from "@/presentation/features/agent/preloadAgentResources";
 import "./ActivityBar.scss";
 
 // ── Drag source hook (kept for Settings which still opens a GL panel) ──────
@@ -127,8 +124,8 @@ function WorkflowTabItem({ onOpen }: { onOpen: () => void }) {
         className="activity-item__btn"
         title="Workflow (Open in Tab)"
         onClick={onOpen}
-        onMouseEnter={() => void preloadWorkflowPanel()}
-        onFocus={() => void preloadWorkflowPanel()}
+        onMouseEnter={() => void warmAgentIntent("workflow")}
+        onFocus={() => void warmAgentIntent("workflow")}
         aria-label="Workflow"
       >
         <span className="activity-item__icon"><WorkflowIcon size={20} /></span>
@@ -155,8 +152,8 @@ function AgentDockItem({ isActive, onToggle }: { isActive: boolean; onToggle: ()
         className="activity-item__btn"
         title="AI Agent (Ctrl+Shift+A)"
         onClick={onToggle}
-        onMouseEnter={() => void preloadAgentPanel()}
-        onFocus={() => void preloadAgentPanel()}
+        onMouseEnter={() => void warmAgentIntent("panel")}
+        onFocus={() => void warmAgentIntent("panel")}
         aria-label="AI Agent"
         aria-pressed={isActive}
       >

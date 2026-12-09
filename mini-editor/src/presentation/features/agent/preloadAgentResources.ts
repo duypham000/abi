@@ -1,12 +1,13 @@
+import { isMainWindow, isWindowActive } from "@/infrastructure/tauri/windowLifecycle";
 import { useAgentStore } from "./store/agentStore";
 
 let agentPanelPromise: Promise<unknown> | null = null;
 let workflowPanelPromise: Promise<unknown> | null = null;
-let secondaryTabsPromise: Promise<unknown> | null = null;
+let inspectorDrawerPromise: Promise<unknown> | null = null;
+let agentPlanPagePromise: Promise<unknown> | null = null;
 
 /**
  * Idempotently preloads the Agent chat panel chunk (`AgentPanelPage`).
- * Safe to invoke on hover/focus intent or from idle background warming.
  */
 export function preloadAgentPanel(): Promise<unknown> {
   if (!agentPanelPromise) {
@@ -20,7 +21,7 @@ export function preloadAgentPanel(): Promise<unknown> {
 
 /**
  * Idempotently preloads the standalone Workflow tab chunk (`WorkflowPanelPage`
- * + `@xyflow/react`). Safe to invoke on hover/focus or background idle.
+ * + `@xyflow/react`). Only triggered on explicit Workflow intent (hover/focus/open).
  */
 export function preloadWorkflowPanel(): Promise<unknown> {
   if (!workflowPanelPromise) {
@@ -33,19 +34,76 @@ export function preloadWorkflowPanel(): Promise<unknown> {
 }
 
 /**
- * Sequentially warms secondary Agent drawer tabs (`AgentArtifactPane`,
- * `AgentInspectorDrawer`) so tab switching is instant without racing chunks.
+ * Idempotently preloads the Agent Inspector drawer chunk (`AgentInspectorDrawer`).
+ */
+export function preloadAgentInspector(): Promise<unknown> {
+  if (!inspectorDrawerPromise) {
+    inspectorDrawerPromise = import("./components/AgentInspectorDrawer").catch((err) => {
+      inspectorDrawerPromise = null;
+      return Promise.reject(err);
+    });
+  }
+  return inspectorDrawerPromise.catch(() => undefined);
+}
+
+/**
+ * Idempotently preloads the Agent Plan / Walkthrough review page (`AgentPlanPage`).
+ */
+export function preloadAgentPlanPage(): Promise<unknown> {
+  if (!agentPlanPagePromise) {
+    agentPlanPagePromise = import("./pages/AgentPlanPage").catch((err) => {
+      agentPlanPagePromise = null;
+      return Promise.reject(err);
+    });
+  }
+  return agentPlanPagePromise.catch(() => undefined);
+}
+
+/**
+ * Backwards-compatible alias that now only warms the active secondary tab
+ * (`AgentInspectorDrawer`; dead `AgentArtifactPane` has been removed).
  */
 export function preloadAgentSecondaryTabs(): Promise<unknown> {
-  if (!secondaryTabsPromise) {
-    secondaryTabsPromise = import("./components/AgentArtifactPane")
-      .then(() => import("./components/AgentInspectorDrawer"))
-      .catch((err) => {
-        secondaryTabsPromise = null;
-        return Promise.reject(err);
-      });
+  return preloadAgentInspector();
+}
+
+export type AgentWarmTarget = "panel" | "workflow" | "inspector" | "plan";
+
+/**
+ * Intent-driven Agent warmer: loads only the requested UI chunk, hydrates
+ * `agentStore` from SQLite if needed, and runs TTL-gated SWR metadata refresh
+ * (0 network calls if cache is still fresh).
+ */
+export function warmAgentIntent(target: AgentWarmTarget): Promise<unknown> {
+  const tasks: Promise<unknown>[] = [];
+
+  if (target === "panel") {
+    tasks.push(preloadAgentPanel());
+  } else if (target === "workflow") {
+    tasks.push(preloadWorkflowPanel());
+  } else if (target === "inspector") {
+    tasks.push(preloadAgentInspector());
+  } else if (target === "plan") {
+    tasks.push(preloadAgentPlanPage());
   }
-  return secondaryTabsPromise.catch(() => undefined);
+
+  tasks.push(
+    useAgentStore
+      .getState()
+      .hydrate()
+      .then(() => {
+        if (target === "panel" || target === "inspector") {
+          const store = useAgentStore.getState();
+          if (!store.isRefreshingMeta) {
+            return store.refreshBackendMeta({ force: false }).catch(() => false);
+          }
+        }
+        return undefined;
+      })
+      .catch(() => undefined)
+  );
+
+  return Promise.allSettled(tasks);
 }
 
 interface IdleCapableWindow {
@@ -108,12 +166,13 @@ function runWhenIdle(
 }
 
 /**
- * Staggers background store hydration and lazy chunk warming across 3 sequential
- * idle stages after the main workspace finishes booting, so opening Agent +
- * Workflow simultaneously feels instant and never causes concurrent Vite/network spikes.
+ * Staggered background idle preloader for Agent chunks on the main window.
+ * Warms `AgentPanelPage` → `AgentInspectorDrawer` → `WorkflowPanelPage`
+ * sequentially when the browser is idle and the main window is visible,
+ * so opening Agent feels instant without blocking first paint or firing in popups.
  */
 export function scheduleBackgroundAgentPreload(): () => void {
-  if (typeof window === "undefined") {
+  if (typeof window === "undefined" || !isMainWindow()) {
     return () => {};
   }
 
@@ -121,33 +180,20 @@ export function scheduleBackgroundAgentPreload(): () => void {
   let cancelStage: (() => void) | null = null;
 
   cancelStage = runWhenIdle(() => {
-    if (cancelled) return;
-
-    void useAgentStore
-      .getState()
-      .hydrate()
-      .catch(() => undefined)
-      .then(() => {
-        if (cancelled) return undefined;
-        const store = useAgentStore.getState();
-        if (!store.backendInfo && !store.isRefreshingMeta) {
-          void store.refreshBackendMeta().catch(() => undefined);
-        }
-        return preloadAgentPanel();
-      })
-      .finally(() => {
-        if (cancelled) return;
-        cancelStage = runWhenIdle(() => {
+    if (cancelled || !isWindowActive()) return;
+    void preloadAgentPanel().finally(() => {
+      if (cancelled) return;
+      cancelStage = runWhenIdle(() => {
+        if (cancelled || !isWindowActive()) return;
+        void preloadAgentInspector().finally(() => {
           if (cancelled) return;
-          void preloadWorkflowPanel().finally(() => {
-            if (cancelled) return;
-            cancelStage = runWhenIdle(() => {
-              if (cancelled) return;
-              void preloadAgentSecondaryTabs();
-            }, 1600);
-          });
-        }, 1400);
-      });
+          cancelStage = runWhenIdle(() => {
+            if (cancelled || !isWindowActive()) return;
+            void preloadWorkflowPanel();
+          }, 1800);
+        });
+      }, 1500);
+    });
   }, 1200);
 
   return () => {

@@ -35,7 +35,10 @@ import { PANEL_TYPES, type PanelType } from "./golden/panelRegistry";
 import type { RootState } from "@/presentation/store";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 import { useAgentKeyboardShortcuts } from "@/presentation/features/agent/hooks";
-import { scheduleBackgroundAgentPreload } from "@/presentation/features/agent/preloadAgentResources";
+import {
+  scheduleBackgroundAgentPreload,
+  warmAgentIntent,
+} from "@/presentation/features/agent/preloadAgentResources";
 import {
   AGENT_DEEPLINK_NAVIGATE_EVENT,
   AGENT_OPEN_ITEM_EVENT,
@@ -62,7 +65,13 @@ export function WorkspaceShell() {
 
   useAgentKeyboardShortcuts({ enabled: true });
 
-  useEffect(() => scheduleBackgroundAgentPreload(), []);
+  useEffect(() => {
+    if (useAgentStore.getState().isDockOpen) {
+      void warmAgentIntent("panel");
+      return undefined;
+    }
+    return scheduleBackgroundAgentPreload();
+  }, []);
 
   const handleAgentDockResizeStart = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {

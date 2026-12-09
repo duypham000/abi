@@ -12,7 +12,6 @@ import {
   removeCachedResource,
   RESOURCE_CACHE_KEYS,
 } from "@/infrastructure/tauri/resourceCacheService";
-import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 
 let hydrated = false;
 let hydratePromise: Promise<void> | null = null;
@@ -61,7 +60,6 @@ export async function hydrateFromStorage(): Promise<void> {
       kvStore.getItem("settings").catch(() => null),
       kvStore.getItem("user").catch(() => null),
       preloadAllCachedResources(),
-      useAgentStore.getState().hydrate().catch(() => undefined),
     ]);
 
     if (settingsRaw) {

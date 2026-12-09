@@ -27,10 +27,36 @@ pub struct AutostartLaunch(pub bool);
 // ── window builders / show helpers ───────────────────────────────────────────
 
 #[cfg(desktop)]
+pub fn emit_main_visibility<R: tauri::Runtime, E: Emitter<R>>(
+    window: &E,
+    visible: bool,
+    reason: &str,
+) {
+    let event = if visible {
+        "tomo:main-shown"
+    } else {
+        "tomo:main-hidden"
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let _ = window.emit(
+        event,
+        serde_json::json!({
+            "reason": reason,
+            "timestamp": ts,
+        }),
+    );
+}
+
+#[cfg(desktop)]
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        emit_main_visibility(&w, true, "show-main");
         return;
     }
     let _ = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
@@ -58,6 +84,7 @@ const SEARCH_BOTTOM_GAP: f64 = 24.0;
 pub fn open_search(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(SEARCH) {
         position_search(&w);
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -100,6 +127,7 @@ fn position_search(w: &tauri::WebviewWindow) {
 pub fn open_doc(app: &AppHandle, id: i64) {
     let label = format!("doc-popup-{id}");
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -159,6 +187,7 @@ fn title_for_panel(panel_type: &str) -> &'static str {
 pub fn open_draft(app: &AppHandle, local_id: &str) {
     let label = format!("doc-popup-draft-{local_id}");
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -185,14 +214,20 @@ pub fn hide_others(app: &AppHandle) {
     for (label, w) in app.webview_windows() {
         if label != LOGIN && label != SPLASH {
             let _ = w.hide();
+            if label == MAIN {
+                emit_main_visibility(&w, false, "hide-others");
+            }
         }
     }
 }
 
 #[cfg(desktop)]
 pub fn hide_all(app: &AppHandle) {
-    for (_label, w) in app.webview_windows() {
+    for (label, w) in app.webview_windows() {
         let _ = w.hide();
+        if label == MAIN {
+            emit_main_visibility(&w, false, "hide-all");
+        }
     }
 }
 
@@ -229,6 +264,9 @@ pub fn finish_login(app: &AppHandle) {
             had_other = true;
             let _ = w.show();
             let _ = w.set_focus();
+            if label == MAIN {
+                emit_main_visibility(&w, true, "login");
+            }
         }
     }
     if had_other {
@@ -388,6 +426,7 @@ pub async fn coord_open_in_main(
             // Show and focus the existing main window
             let _ = w.show();
             let _ = w.set_focus();
+            emit_main_visibility(&w, true, "open-in-main");
             // Emit the open-panel event directly to that window
             let state_value: serde_json::Value =
                 serde_json::from_str(&state_json).unwrap_or(serde_json::json!({}));

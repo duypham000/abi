@@ -419,7 +419,7 @@ export function useAgentRuntime() {
   const setBackendAgyConfig = useAgentStore((s) => s.setBackendAgyConfig);
 
   const refreshAgentUsage = useCallback(async () => {
-    await refreshAgentUsageStore();
+    await refreshAgentUsageStore({ force: true });
   }, [refreshAgentUsageStore]);
 
   const refreshBackendMeta = useCallback(async (): Promise<void> => {
@@ -434,18 +434,10 @@ export function useAgentRuntime() {
       prevEndpointRef.current !== config.apiEndpoint;
     prevEndpointRef.current = config.apiEndpoint;
 
-    const loadedAt = useAgentStore.getState().backendMetaLoadedAt;
-    const isFresh =
-      !endpointChanged &&
-      loadedAt !== null &&
-      Date.now() - loadedAt < 60_000 &&
-      useAgentStore.getState().backendInfo !== null;
-    if (isFresh) return;
-
     let cancelled = false;
     void refreshBackendMetaStore({ force: endpointChanged }).then((reachable) => {
       if (!cancelled && reachable) {
-        void refreshAgentUsageStore();
+        void refreshAgentUsageStore({ force: endpointChanged });
       }
     });
     return () => {

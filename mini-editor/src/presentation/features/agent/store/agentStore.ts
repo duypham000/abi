@@ -34,15 +34,17 @@ import {
 import {
   getCachedResource,
   getCachedResourceSync,
+  isCachedResourceFresh,
   RESOURCE_CACHE_KEYS,
   RESOURCE_CACHE_TTLS,
   setCachedResource,
+  subscribeResourceCache,
 } from "@/infrastructure/tauri/resourceCacheService";
 
 export interface AgentBackendMetaCache {
-  backendStatus: AgentBackendStatus | null;
+  backendStatus?: AgentBackendStatus | null;
   backendInfo: AgentBackendInfo | null;
-  backendUsage: AgentUsageResponse | null;
+  backendUsage?: AgentUsageResponse | null;
   backendPrompts: AgentPromptPreset[];
   backendAgyConfig: AgentAgySettingsResponse | null;
   harnesses: AgentHarnessSummary[];
@@ -115,7 +117,7 @@ export interface AgentStoreState {
 
   hydrate: () => Promise<void>;
   refreshBackendMeta: (opts?: { force?: boolean }) => Promise<boolean>;
-  refreshAgentUsage: () => Promise<void>;
+  refreshAgentUsage: (opts?: { force?: boolean }) => Promise<void>;
   setBackendAgyConfig: (cfg: AgentAgySettingsResponse | null) => void;
   createSession: (opts?: CreateSessionOptions) => AgentSession;
   selectSession: (sessionId: string) => void;
@@ -398,9 +400,7 @@ let usageRefreshInFlight: Promise<void> | null = null;
 
 function persistBackendMetaSnapshot(state: AgentStoreState): void {
   const snapshot: AgentBackendMetaCache = {
-    backendStatus: state.backendStatus,
     backendInfo: state.backendInfo,
-    backendUsage: state.backendUsage,
     backendPrompts: state.backendPrompts,
     backendAgyConfig: state.backendAgyConfig,
     harnesses: state.harnesses,
@@ -412,9 +412,31 @@ function persistBackendMetaSnapshot(state: AgentStoreState): void {
   );
 }
 
-const initialCachedMeta = getCachedResourceSync<AgentBackendMetaCache>(
-  RESOURCE_CACHE_KEYS.AGENT_BACKEND_META
-);
+function persistBackendStatusSnapshot(status: AgentBackendStatus | null): void {
+  if (!status) return;
+  void setCachedResource(
+    RESOURCE_CACHE_KEYS.AGENT_STATUS,
+    status,
+    RESOURCE_CACHE_TTLS.AGENT_STATUS
+  );
+}
+
+function persistBackendUsageSnapshot(usage: AgentUsageResponse | null): void {
+  if (!usage) return;
+  void setCachedResource(
+    RESOURCE_CACHE_KEYS.AGENT_USAGE,
+    usage,
+    RESOURCE_CACHE_TTLS.AGENT_USAGE
+  );
+}
+
+function markAgentUsed(): void {
+  void setCachedResource(
+    RESOURCE_CACHE_KEYS.AGENT_LAST_USED_AT,
+    Date.now(),
+    RESOURCE_CACHE_TTLS.AGENT_LAST_USED_AT
+  );
+}
 
 export const useAgentStore = create<AgentStoreState>((set, get) => ({
   hydrated: false,
@@ -441,14 +463,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   suggestionsBySession: {},
   pendingAskAI: null,
 
-  backendStatus: initialCachedMeta?.data.backendStatus ?? null,
-  backendInfo: initialCachedMeta?.data.backendInfo ?? null,
-  backendUsage: initialCachedMeta?.data.backendUsage ?? null,
-  backendPrompts: initialCachedMeta?.data.backendPrompts ?? [],
-  backendAgyConfig: initialCachedMeta?.data.backendAgyConfig ?? null,
-  harnesses: initialCachedMeta?.data.harnesses ?? [],
+  backendStatus: null,
+  backendInfo: null,
+  backendUsage: null,
+  backendPrompts: [],
+  backendAgyConfig: null,
+  harnesses: [],
   backendError: null,
-  backendMetaLoadedAt: initialCachedMeta?.updatedAt ?? null,
+  backendMetaLoadedAt: null,
   isRefreshingMeta: false,
   isRefreshingUsage: false,
 
@@ -465,11 +487,15 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           persistedSessions,
           persistedActiveId,
           cachedMeta,
+          cachedStatus,
+          cachedUsage,
         ] = await Promise.all([
           agentStorage.loadConfig(),
           agentStorage.loadSessions(),
           agentStorage.loadActiveSessionId(),
           getCachedResource<AgentBackendMetaCache>(RESOURCE_CACHE_KEYS.AGENT_BACKEND_META),
+          getCachedResource<AgentBackendStatus>(RESOURCE_CACHE_KEYS.AGENT_STATUS),
+          getCachedResource<AgentUsageResponse>(RESOURCE_CACHE_KEYS.AGENT_USAGE),
         ]);
 
         const cleanedPersisted = persistedSessions.filter(
@@ -533,26 +559,38 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             resolvedActiveSession?.artifacts[0]?.id ??
             null,
           suggestionsBySession: mergedSuggestions,
-          ...(cachedMeta?.data
+          ...(cachedMeta?.data || cachedStatus?.data || cachedUsage?.data
             ? {
-                backendStatus: currentState.backendStatus ?? cachedMeta.data.backendStatus ?? null,
-                backendInfo: currentState.backendInfo ?? cachedMeta.data.backendInfo ?? null,
-                backendUsage: currentState.backendUsage ?? cachedMeta.data.backendUsage ?? null,
+                backendStatus:
+                  currentState.backendStatus ??
+                  cachedStatus?.data ??
+                  cachedMeta?.data.backendStatus ??
+                  null,
+                backendInfo: currentState.backendInfo ?? cachedMeta?.data.backendInfo ?? null,
+                backendUsage:
+                  currentState.backendUsage ??
+                  cachedUsage?.data ??
+                  cachedMeta?.data.backendUsage ??
+                  null,
                 backendPrompts:
                   currentState.backendPrompts.length > 0
                     ? currentState.backendPrompts
-                    : Array.isArray(cachedMeta.data.backendPrompts)
+                    : Array.isArray(cachedMeta?.data.backendPrompts)
                       ? cachedMeta.data.backendPrompts
                       : [],
                 backendAgyConfig:
-                  currentState.backendAgyConfig ?? cachedMeta.data.backendAgyConfig ?? null,
+                  currentState.backendAgyConfig ?? cachedMeta?.data.backendAgyConfig ?? null,
                 harnesses:
                   currentState.harnesses.length > 0
                     ? currentState.harnesses
-                    : Array.isArray(cachedMeta.data.harnesses)
+                    : Array.isArray(cachedMeta?.data.harnesses)
                       ? cachedMeta.data.harnesses
                       : [],
-                backendMetaLoadedAt: currentState.backendMetaLoadedAt ?? cachedMeta.updatedAt ?? null,
+                backendMetaLoadedAt:
+                  currentState.backendMetaLoadedAt ??
+                  cachedMeta?.updatedAt ??
+                  cachedStatus?.updatedAt ??
+                  null,
               }
             : {}),
         });
@@ -571,8 +609,16 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     persistBackendMetaSnapshot(get());
   },
 
-  refreshAgentUsage: async () => {
-    if (usageRefreshInFlight) return usageRefreshInFlight;
+  refreshAgentUsage: async (usageOpts) => {
+    const force = Boolean(usageOpts?.force);
+    if (
+      !force &&
+      get().backendUsage &&
+      isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_USAGE)
+    ) {
+      return;
+    }
+    if (usageRefreshInFlight && !force) return usageRefreshInFlight;
     usageRefreshInFlight = (async () => {
       const currentCfg = get().config;
       const opts = {
@@ -592,7 +638,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         }
         const usageRes = await fetchAgentUsage(opts);
         set({ backendUsage: usageRes });
-        persistBackendMetaSnapshot(get());
+        persistBackendUsageSnapshot(usageRes);
       } catch {
         // keep cached usage if /agy/usage fails transiently
       } finally {
@@ -604,7 +650,22 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   },
 
   refreshBackendMeta: async (metaOpts) => {
-    if (metaRefreshInFlight && !metaOpts?.force) return metaRefreshInFlight;
+    const force = Boolean(metaOpts?.force);
+    const currentSnapshot = get();
+    const metaFresh =
+      !force &&
+      currentSnapshot.backendInfo !== null &&
+      isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_BACKEND_META);
+    const statusFresh =
+      !force &&
+      currentSnapshot.backendStatus !== null &&
+      isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_STATUS);
+
+    if (metaFresh && statusFresh) {
+      return true;
+    }
+
+    if (metaRefreshInFlight && !force) return metaRefreshInFlight;
     metaRefreshInFlight = (async () => {
       const currentState = get();
       const currentCfg = currentState.config;
@@ -614,6 +675,21 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       };
       set({ isRefreshingMeta: true });
       try {
+        // Fast path: static metadata (models/harnesses/prompts/config) is still fresh;
+        // only refresh the lightweight live runtime status.
+        if (metaFresh && !statusFresh) {
+          try {
+            const statusVal = await fetchAgentStatus(opts);
+            set({ backendStatus: statusVal, backendError: null });
+            persistBackendStatusSnapshot(statusVal);
+            return true;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Status unavailable";
+            set({ backendError: msg });
+            return false;
+          }
+        }
+
         const health = await fetchAgentHealth(opts).catch(() => null);
         if (health && health.agentReachable === false) {
           set({
@@ -636,6 +712,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
         if (statusRes.status === "fulfilled") {
           patch.backendStatus = statusRes.value;
+          persistBackendStatusSnapshot(statusRes.value);
         } else {
           firstErr =
             statusRes.reason instanceof Error
@@ -679,10 +756,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           patch.backendAgyConfig = agyCfgRes.value;
         }
 
-        const anyOk =
-          statusRes.status === "fulfilled" ||
+        const anyStaticOk =
           infoRes.status === "fulfilled" ||
-          harnessesRes.status === "fulfilled";
+          harnessesRes.status === "fulfilled" ||
+          promptsRes.status === "fulfilled" ||
+          agyCfgRes.status === "fulfilled";
+        const anyOk = statusRes.status === "fulfilled" || anyStaticOk;
 
         set({
           ...patch,
@@ -690,7 +769,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           ...(anyOk ? { backendMetaLoadedAt: Date.now() } : {}),
         });
 
-        if (anyOk) {
+        if (anyStaticOk) {
           persistBackendMetaSnapshot(get());
         }
         return statusRes.status === "fulfilled";
@@ -999,11 +1078,16 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   },
 
   setDockOpen: (open) => {
+    if (open) markAgentUsed();
     set({ isDockOpen: open });
   },
 
   toggleDock: () => {
-    set((state) => ({ isDockOpen: !state.isDockOpen }));
+    set((state) => {
+      const next = !state.isDockOpen;
+      if (next) markAgentUsed();
+      return { isDockOpen: next };
+    });
   },
 
   setDockWidth: (width) => {
@@ -1565,6 +1649,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   },
 
   requestAskAI: (req) => {
+    markAgentUsed();
     set({
       isDockOpen: true,
       activeViewTab: "chat",
@@ -1624,3 +1709,94 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     ]);
   },
 }));
+
+// Keep this window's Agent store coherent with sibling windows via SQLite WAL
+// + Tauri `"tomo:cache-updated"` broadcasts (0 redundant network calls).
+if (typeof window !== "undefined") {
+  subscribeResourceCache(
+    [
+      RESOURCE_CACHE_KEYS.AGENT_BACKEND_META,
+      RESOURCE_CACHE_KEYS.AGENT_STATUS,
+      RESOURCE_CACHE_KEYS.AGENT_USAGE,
+      RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED,
+    ],
+    (changedKeys) => {
+      const patch: Partial<AgentStoreState> = {};
+
+      if (changedKeys.includes(RESOURCE_CACHE_KEYS.AGENT_BACKEND_META)) {
+        const meta = getCachedResourceSync<AgentBackendMetaCache>(
+          RESOURCE_CACHE_KEYS.AGENT_BACKEND_META
+        );
+        if (meta?.data) {
+          patch.backendInfo = meta.data.backendInfo ?? null;
+          patch.backendPrompts = Array.isArray(meta.data.backendPrompts)
+            ? meta.data.backendPrompts
+            : [];
+          patch.backendAgyConfig = meta.data.backendAgyConfig ?? null;
+          patch.harnesses = Array.isArray(meta.data.harnesses)
+            ? meta.data.harnesses
+            : [];
+          patch.backendMetaLoadedAt = meta.updatedAt;
+        }
+      }
+
+      if (changedKeys.includes(RESOURCE_CACHE_KEYS.AGENT_STATUS)) {
+        const status = getCachedResourceSync<AgentBackendStatus>(
+          RESOURCE_CACHE_KEYS.AGENT_STATUS
+        );
+        if (status?.data) {
+          patch.backendStatus = status.data;
+        }
+      }
+
+      if (changedKeys.includes(RESOURCE_CACHE_KEYS.AGENT_USAGE)) {
+        const usage = getCachedResourceSync<AgentUsageResponse>(
+          RESOURCE_CACHE_KEYS.AGENT_USAGE
+        );
+        if (usage?.data) {
+          patch.backendUsage = usage.data;
+        }
+      }
+
+      if (Object.keys(patch).length > 0) {
+        useAgentStore.setState(patch);
+      }
+
+      if (
+        changedKeys.includes(RESOURCE_CACHE_KEYS.AGENT_SESSIONS_UPDATED) &&
+        useAgentStore.getState().hydrated
+      ) {
+        void Promise.all([
+          agentStorage.loadSessions(),
+          agentStorage.loadActiveSessionId(),
+          agentStorage.loadConfig(),
+        ])
+          .then(([sessions, activeId, cfg]) => {
+            const cleaned = sessions.filter((s) => s.id !== "session-tomo-tour");
+            const nextSessions =
+              cleaned.length > 0
+                ? cleaned.map((s) => normalizeSession(s))
+                : useAgentStore.getState().sessions;
+            const nextActiveId =
+              activeId && nextSessions.some((s) => s.id === activeId)
+                ? activeId
+                : useAgentStore.getState().activeSessionId;
+            useAgentStore.setState({
+              sessions: nextSessions,
+              activeSessionId: nextActiveId,
+              ...(cfg
+                ? {
+                    config: {
+                      ...useAgentStore.getState().config,
+                      ...cfg,
+                      transportMode: "http",
+                    },
+                  }
+                : {}),
+            });
+          })
+          .catch(() => undefined);
+      }
+    }
+  );
+}
