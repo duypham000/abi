@@ -44,11 +44,15 @@ type DocsService interface {
 	// Sync local <-> backend
 	SyncPushLocal(ctx context.Context, ownerID string, req dto.SyncPushRequest) (*dto.SyncPushResult, error)
 	SyncPullRemote(ctx context.Context, ownerID string, sinceStr string) (*dto.SyncPullResult, error)
+
+	// Dual-write bridge into unified nodes table
+	SetNodeService(ns NodeService)
 }
 
 type docsServiceImpl struct {
-	docRepo repository.DocRepository
-	revRepo repository.RevisionRepository
+	docRepo     repository.DocRepository
+	revRepo     repository.RevisionRepository
+	nodeService NodeService
 }
 
 func NewDocsService(docRepo repository.DocRepository, revRepo repository.RevisionRepository) DocsService {
@@ -56,6 +60,33 @@ func NewDocsService(docRepo repository.DocRepository, revRepo repository.Revisio
 		docRepo: docRepo,
 		revRepo: revRepo,
 	}
+}
+
+func (s *docsServiceImpl) SetNodeService(ns NodeService) {
+	s.nodeService = ns
+}
+
+func (s *docsServiceImpl) mirrorDocToNode(ctx context.Context, doc *domain.Doc) {
+	if s.nodeService == nil || doc == nil {
+		return
+	}
+	parentID := doc.ParentID
+	if parentID == nil {
+		parentID = extractFolderIDFromMetadata(doc.Metadata)
+	}
+	_ = s.nodeService.UpsertFromLegacy(ctx, domain.Node{
+		ID:        doc.ID,
+		OwnerID:   doc.OwnerID,
+		ParentID:  parentID,
+		Kind:      "doc",
+		Title:     doc.Title,
+		Slug:      doc.Slug,
+		Status:    string(doc.Status),
+		Metadata:  doc.Metadata,
+		Content:   doc.Content,
+		CreatedAt: doc.CreatedAt,
+		UpdatedAt: doc.UpdatedAt,
+	})
 }
 
 func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto.CreateDocRequest) (*dto.DocDto, error) {
@@ -66,6 +97,9 @@ func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto
 		if existing, err := s.docRepo.FindBySlugAndOwner(ctx, slug, ownerID); err == nil && existing != nil {
 			existing.Title = req.Title
 			existing.Content = req.Content
+			if req.Metadata != "" {
+				existing.Metadata = req.Metadata
+			}
 			if req.Status != "" {
 				existing.Status = req.Status
 			}
@@ -93,6 +127,7 @@ func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto
 		Title:     req.Title,
 		Slug:      slug,
 		Content:   req.Content,
+		Metadata:  req.Metadata,
 		Status:    status,
 		ParentID:  req.ParentID,
 		OwnerID:   ownerID,
@@ -106,6 +141,7 @@ func (s *docsServiceImpl) CreateDoc(ctx context.Context, ownerID string, req dto
 
 	// Initial revision
 	_, _ = s.CreateRevision(ctx, doc.ID, ownerID, "Initial document creation", []byte(req.Content))
+	s.mirrorDocToNode(ctx, doc)
 
 	result := dto.ToDocDto(doc)
 	return &result, nil
@@ -158,6 +194,10 @@ func (s *docsServiceImpl) UpdateDoc(ctx context.Context, id, userID string, req 
 		doc.Content = *req.Content
 		fields["content"] = doc.Content
 	}
+	if req.Metadata != nil {
+		doc.Metadata = *req.Metadata
+		fields["metadata"] = doc.Metadata
+	}
 	if req.Status != nil {
 		doc.Status = *req.Status
 		fields["status"] = doc.Status
@@ -185,6 +225,7 @@ func (s *docsServiceImpl) UpdateDoc(ctx context.Context, id, userID string, req 
 	if req.Content != nil {
 		_, _ = s.CreateRevision(ctx, doc.ID, userID, "Document content updated", []byte(*req.Content))
 	}
+	s.mirrorDocToNode(ctx, doc)
 
 	result := dto.ToDocDto(doc)
 	return &result, nil
@@ -279,7 +320,14 @@ func (s *docsServiceImpl) GetDocTree(ctx context.Context, ownerID string) ([]dto
 }
 
 func (s *docsServiceImpl) BatchMoveDocs(ctx context.Context, ownerID string, ids []string, parentID *string) (int64, error) {
-	return s.docRepo.BatchUpdateParent(ctx, ownerID, ids, parentID)
+	affected, err := s.docRepo.BatchUpdateParent(ctx, ownerID, ids, parentID)
+	if err == nil && s.nodeService != nil && len(ids) > 0 {
+		_, _ = s.nodeService.BatchMoveNodes(ctx, ownerID, dto.BatchMoveNodesRequest{
+			IDs:      ids,
+			ParentID: parentID,
+		})
+	}
+	return affected, err
 }
 
 func (s *docsServiceImpl) BatchDeleteDocs(ctx context.Context, ownerID string, ids []string) (int64, error) {
@@ -473,6 +521,7 @@ func (s *docsServiceImpl) SyncPushLocal(ctx context.Context, ownerID string, req
 				Title:     item.Title,
 				Slug:      slug,
 				Content:   item.Content,
+				Metadata:  item.Metadata,
 				Status:    status,
 				OwnerID:   ownerID,
 				CreatedAt: time.Now(),
@@ -492,6 +541,9 @@ func (s *docsServiceImpl) SyncPushLocal(ctx context.Context, ownerID string, req
 			if localTime.After(existing.UpdatedAt) || localTime.Equal(existing.UpdatedAt) {
 				existing.Title = item.Title
 				existing.Content = item.Content
+				if item.Metadata != "" {
+					existing.Metadata = item.Metadata
+				}
 				if item.Status != "" {
 					existing.Status = domain.DocStatus(item.Status)
 				}

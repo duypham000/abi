@@ -213,11 +213,15 @@ export interface PullResponse {
 
 export interface ManifestItem {
   id: string;
-  type: "doc" | "canvas" | "asset";
+  type: "folder" | "doc" | "canvas" | "asset" | (string & {});
+  kind?: string;
+  parent_id?: string | null;
   path: string;
   title: string;
   slug?: string;
+  content_hash?: string;
   size: number;
+  deleted_at?: string | null;
   updated_at: string;
 }
 
@@ -226,6 +230,7 @@ export interface WorkspaceManifest {
   updated_at: string;
   total_docs: number;
   total_canvases: number;
+  counts_by_kind?: Record<string, number>;
   items: ManifestItem[];
 }
 

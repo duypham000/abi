@@ -9,6 +9,7 @@ import {
   renameFolder,
   restoreFolder,
   softDeleteFolder,
+  syncFoldersWithServer,
   type FolderDto,
 } from "@/infrastructure/tauri/folderService";
 
@@ -27,6 +28,7 @@ export function useFolderTree() {
 
   useEffect(() => {
     void reload();
+    void syncFoldersWithServer().catch(() => {});
     const handler = () => void reload();
     window.addEventListener(FOLDERS_CHANGED_EVENT, handler);
     return () => window.removeEventListener(FOLDERS_CHANGED_EVENT, handler);

@@ -101,13 +101,17 @@ type ConflictCheckResult struct {
 }
 
 type ManifestItem struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"` // "doc", "canvas", "asset"
-	Path      string    `json:"path"`
-	Title     string    `json:"title"`
-	Slug      string    `json:"slug,omitempty"`
-	Size      int64     `json:"size"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string     `json:"id"`
+	Type        string     `json:"type"` // backward-compatible alias for Kind ("folder", "doc", "canvas", "asset", ...)
+	Kind        string     `json:"kind,omitempty"`
+	ParentID    *string    `json:"parent_id,omitempty"`
+	Path        string     `json:"path"`
+	Title       string     `json:"title"`
+	Slug        string     `json:"slug,omitempty"`
+	ContentHash string     `json:"content_hash,omitempty"`
+	Size        int64      `json:"size"`
+	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 type WorkspaceManifest struct {
@@ -115,5 +119,6 @@ type WorkspaceManifest struct {
 	UpdatedAt     time.Time      `json:"updated_at"`
 	TotalDocs     int            `json:"total_docs"`
 	TotalCanvases int            `json:"total_canvases"`
+	CountsByKind  map[string]int `json:"counts_by_kind,omitempty"`
 	Items         []ManifestItem `json:"items"`
 }

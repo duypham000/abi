@@ -283,13 +283,14 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           item.id === prefixed ||
           item.slug === c ||
           item.slug === prefixed ||
+          item.path === `nodes/${c}.json` ||
           item.path === `docs/${prefixed}.json`
         ) {
           return true;
         }
       }
       return (
-        (item.type === "doc" || item.path.startsWith("docs/doc-")) &&
+        ((item.kind ?? item.type) === "doc" || item.path.startsWith("docs/doc-")) &&
         parseOrHashId(item.id.startsWith("doc-") ? item.id : `doc-${item.id}`, "doc-") === docId
       );
     });

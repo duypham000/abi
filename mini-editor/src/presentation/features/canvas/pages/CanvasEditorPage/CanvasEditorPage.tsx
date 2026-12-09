@@ -245,9 +245,25 @@ export default function CanvasEditorPage({ panelMode, canvasIdProp }: CanvasEdit
 
   const checkStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const gitFilePath = `canvases/canvas-${canvasId}.json`;
-
   const { data: manifest } = useGetWorkspaceManifestQuery();
+
+  const gitFilePath = useMemo(() => {
+    const slugKey = canvas?.slug || null;
+    const uuidKey = canvas?.backendUuid || null;
+    const matched = manifest?.items?.find((item) => {
+      const candidates = [uuidKey, slugKey, `canvas-${canvasId}`, String(canvasId)].filter(Boolean) as string[];
+      return candidates.some(
+        (c) =>
+          item.id === c ||
+          item.slug === c ||
+          item.path === `nodes/${c}.json` ||
+          item.path === `canvases/${c}.json`
+      );
+    });
+    if (matched?.path) return matched.path;
+    return uuidKey ? `nodes/${uuidKey}.json` : `canvases/canvas-${canvasId}.json`;
+  }, [manifest, canvas?.slug, canvas?.backendUuid, canvasId]);
+
   const { data: fileHistory } = useGetFileHistoryQuery(gitFilePath, { skip: !canvasId });
 
   const isCanvasOnGit = useMemo(() => {

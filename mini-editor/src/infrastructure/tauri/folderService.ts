@@ -1,4 +1,6 @@
 import { getDb, isTauri, now } from "./sqliteDb";
+import { getAccessToken } from "./authBridge";
+import { getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
 export interface FolderDto {
   id: string;
@@ -123,6 +125,7 @@ export async function createFolder(name: string, parentId: string | null): Promi
     all.push(folder);
     writeLsFolders(all);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return folder;
   }
 
@@ -132,6 +135,7 @@ export async function createFolder(name: string, parentId: string | null): Promi
     [folder.id, folder.name, folder.parentId, folder.createdAt, folder.updatedAt]
   );
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
   return folder;
 }
 
@@ -145,6 +149,7 @@ export async function renameFolder(id: string, name: string): Promise<void> {
     );
     writeLsFolders(all);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return;
   }
 
@@ -153,6 +158,7 @@ export async function renameFolder(id: string, name: string): Promise<void> {
     [trimmed, ts, id]
   );
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
 }
 
 function collectSubtreeIds(all: FolderDto[], rootId: string): Set<string> {
@@ -184,6 +190,7 @@ export async function moveFolder(id: string, newParentId: string | null): Promis
     );
     writeLsFolders(updated);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return;
   }
 
@@ -192,6 +199,7 @@ export async function moveFolder(id: string, newParentId: string | null): Promis
     [newParentId ?? null, ts, id]
   );
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
 }
 
 export async function moveFoldersBatch(ids: string[], newParentId: string | null): Promise<void> {
@@ -212,6 +220,7 @@ export async function moveFoldersBatch(ids: string[], newParentId: string | null
     );
     writeLsFolders(updated);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return;
   }
 
@@ -221,6 +230,7 @@ export async function moveFoldersBatch(ids: string[], newParentId: string | null
     [newParentId ?? null, ts, ...ids]
   );
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
 }
 
 export async function softDeleteFolder(id: string): Promise<string[]> {
@@ -237,6 +247,7 @@ export async function softDeleteFolder(id: string): Promise<string[]> {
     );
     writeLsFolders(updated);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return idList;
   }
 
@@ -246,6 +257,7 @@ export async function softDeleteFolder(id: string): Promise<string[]> {
     [ts, ts, ...idList]
   );
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
   return idList;
 }
 
@@ -274,6 +286,7 @@ export async function restoreFolder(id: string): Promise<void> {
     });
     writeLsFolders(updated);
     emitFoldersChanged();
+    void syncFoldersWithServer().catch(() => {});
     return;
   }
 
@@ -290,24 +303,28 @@ export async function restoreFolder(id: string): Promise<void> {
     }
   }
   emitFoldersChanged();
+  void syncFoldersWithServer().catch(() => {});
 }
 
 export async function purgeFolderForever(id: string): Promise<string[]> {
   const all = await listFolders({ includeDeleted: true });
   const subtreeIds = collectSubtreeIds(all, id);
+  const idList = Array.from(subtreeIds);
   const db = await folderDb();
   if (!db) {
     const remaining = all.filter((f) => !subtreeIds.has(f.id));
     writeLsFolders(remaining);
     emitFoldersChanged();
-    return Array.from(subtreeIds);
+    void deleteFoldersOnServer(idList).catch(() => {});
+    return idList;
   }
 
   for (const fid of subtreeIds) {
     await db.execute("DELETE FROM folders WHERE id = ?", [fid]);
   }
   emitFoldersChanged();
-  return Array.from(subtreeIds);
+  void deleteFoldersOnServer(idList).catch(() => {});
+  return idList;
 }
 
 export async function purgeExpiredFolders(retentionDays = 30): Promise<string[]> {
@@ -330,5 +347,154 @@ export async function purgeExpiredFolders(retentionDays = 30): Promise<string[]>
     await db.execute("DELETE FROM folders WHERE id = ?", [fid]);
   }
   emitFoldersChanged();
+  void deleteFoldersOnServer(expiredIds).catch(() => {});
   return expiredIds;
+}
+
+let _folderSyncInFlight: Promise<FolderDto[]> | null = null;
+
+function normalizeRemoteFolder(raw: unknown): FolderDto | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === "string" ? obj.id : "";
+  if (!id) return null;
+  const ts = now();
+  return {
+    id,
+    name: typeof obj.name === "string" && obj.name ? obj.name : "Untitled Folder",
+    parentId: (obj.parentId as string | null) ?? (obj.parent_id as string | null) ?? null,
+    deletedAt: (obj.deletedAt as string | null) ?? (obj.deleted_at as string | null) ?? null,
+    createdAt: (obj.createdAt as string) ?? (obj.created_at as string) ?? ts,
+    updatedAt: (obj.updatedAt as string) ?? (obj.updated_at as string) ?? ts,
+  };
+}
+
+async function deleteFoldersOnServer(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const token = await getAccessToken();
+  if (!token || token === "local-standalone-token") return;
+  const base = getGoApiBaseUrl();
+  await Promise.all(
+    ids.map((id) =>
+      fetch(`${base}/folders/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {})
+    )
+  );
+}
+
+/**
+ * Bidirectional LWW sync of local folders with Go backend (`/folders/sync`).
+ */
+export async function syncFoldersWithServer(): Promise<FolderDto[]> {
+  if (_folderSyncInFlight) return _folderSyncInFlight;
+  _folderSyncInFlight = (async () => {
+    const localFolders = await listFolders({ includeDeleted: true });
+    const token = await getAccessToken();
+    if (!token || token === "local-standalone-token") {
+      return localFolders;
+    }
+
+    const res = await fetch(`${getGoApiBaseUrl()}/folders/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        folders: localFolders.map((f) => ({
+          id: f.id,
+          name: f.name,
+          parent_id: f.parentId,
+          deleted_at: f.deletedAt,
+          created_at: f.createdAt,
+          updated_at: f.updatedAt,
+        })),
+      }),
+    });
+
+    if (!res.ok) {
+      return localFolders;
+    }
+
+    const json = await res.json();
+    const rawItems = json?.data?.items ?? json?.items;
+    if (!Array.isArray(rawItems)) {
+      return localFolders;
+    }
+
+    const remoteFolders = rawItems
+      .map(normalizeRemoteFolder)
+      .filter((f): f is FolderDto => f !== null);
+
+    const localById = new Map(localFolders.map((f) => [f.id, f]));
+    const db = await folderDb();
+    let changed = false;
+
+    if (!db) {
+      const merged = new Map(localFolders.map((f) => [f.id, f]));
+      for (const remote of remoteFolders) {
+        const local = merged.get(remote.id);
+        if (!local) {
+          merged.set(remote.id, remote);
+          changed = true;
+        } else {
+          const remoteTs = Date.parse(remote.updatedAt) || 0;
+          const localTs = Date.parse(local.updatedAt) || 0;
+          if (
+            remoteTs >= localTs &&
+            (local.name !== remote.name ||
+              local.parentId !== remote.parentId ||
+              local.deletedAt !== remote.deletedAt ||
+              local.updatedAt !== remote.updatedAt)
+          ) {
+            merged.set(remote.id, remote);
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        writeLsFolders(Array.from(merged.values()));
+        emitFoldersChanged();
+      }
+      return Array.from(merged.values());
+    }
+
+    for (const remote of remoteFolders) {
+      const local = localById.get(remote.id);
+      if (!local) {
+        await db.execute(
+          `INSERT INTO folders (id, name, parent_id, deleted_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [remote.id, remote.name, remote.parentId, remote.deletedAt, remote.createdAt, remote.updatedAt]
+        );
+        changed = true;
+      } else {
+        const remoteTs = Date.parse(remote.updatedAt) || 0;
+        const localTs = Date.parse(local.updatedAt) || 0;
+        if (
+          remoteTs >= localTs &&
+          (local.name !== remote.name ||
+            local.parentId !== remote.parentId ||
+            local.deletedAt !== remote.deletedAt ||
+            local.updatedAt !== remote.updatedAt)
+        ) {
+          await db.execute(
+            `UPDATE folders SET name = ?, parent_id = ?, deleted_at = ?, updated_at = ? WHERE id = ?`,
+            [remote.name, remote.parentId, remote.deletedAt, remote.updatedAt, remote.id]
+          );
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      emitFoldersChanged();
+    }
+    return listFolders({ includeDeleted: true });
+  })().finally(() => {
+    _folderSyncInFlight = null;
+  });
+  return _folderSyncInFlight;
 }

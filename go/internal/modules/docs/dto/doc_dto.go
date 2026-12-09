@@ -10,6 +10,7 @@ type CreateDocRequest struct {
 	Title    string           `json:"title" binding:"required"`
 	Slug     string           `json:"slug"`
 	Content  string           `json:"content"`
+	Metadata string           `json:"metadata"`
 	Status   domain.DocStatus `json:"status"`
 	ParentID *string          `json:"parent_id"`
 }
@@ -29,6 +30,7 @@ type UpdateDocRequest struct {
 	Title     *string           `json:"title"`
 	Slug      *string           `json:"slug"`
 	Content   *string           `json:"content"`
+	Metadata  *string           `json:"metadata"`
 	Status    *domain.DocStatus `json:"status"`
 	ParentID  *string           `json:"parent_id"`
 	IsPinned  *bool             `json:"is_pinned"`
@@ -40,6 +42,7 @@ type DocDto struct {
 	Title     string           `json:"title"`
 	Slug      string           `json:"slug"`
 	Content   string           `json:"content"`
+	Metadata  string           `json:"metadata"`
 	Status    domain.DocStatus `json:"status"`
 	ParentID  *string          `json:"parent_id"`
 	OwnerID   string           `json:"owner_id"`
@@ -69,6 +72,7 @@ func ToDocDto(doc *domain.Doc) DocDto {
 		Title:     doc.Title,
 		Slug:      doc.Slug,
 		Content:   doc.Content,
+		Metadata:  doc.Metadata,
 		Status:    doc.Status,
 		ParentID:  doc.ParentID,
 		OwnerID:   doc.OwnerID,

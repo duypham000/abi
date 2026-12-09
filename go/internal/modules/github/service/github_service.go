@@ -64,14 +64,17 @@ type GitHubService interface {
 
 	// DB Sync
 	SyncWorkspaceToDB(ctx context.Context, userID string) error
+	ExportNodesToWorkspace(ctx context.Context, userID string) (int, error)
 
-	// Inject docs service (for cross-module wiring post-construction)
+	// Inject docs & node services (for cross-module wiring post-construction)
 	SetDocsService(ds service.DocsService)
+	SetNodeService(ns service.NodeService)
 }
 
 type gitHubService struct {
 	accountRepo   repository.GithubAccountRepository
 	docsService   service.DocsService // injected post-construction via SetDocsService
+	nodeService   service.NodeService // injected post-construction via SetNodeService
 	cacheMgr      *CacheManager
 	manifestMgr   *ManifestManager
 	conflictSvc   *ConflictService
@@ -544,7 +547,7 @@ func (s *gitHubService) SaveFile(ctx context.Context, userID string, req dto.Sav
 	// Update lazy cache TTL and mark dirty
 	_ = s.cacheMgr.RecordAccess(repoPath, relPath, "", true)
 
-	// Update workspace fast-lookup manifest
+	// Update workspace fast-lookup manifest / index
 	itemType := "doc"
 	if strings.HasPrefix(relPath, "canvases/") {
 		itemType = "canvas"
@@ -552,26 +555,54 @@ func (s *gitHubService) SaveFile(ctx context.Context, userID string, req dto.Sav
 	id := strings.TrimSuffix(filepath.Base(relPath), ".json")
 	title := id
 	slug := id
+	var parentID *string
 	var parsedContent interface{}
 	if err := json.Unmarshal(formattedBytes, &parsedContent); err == nil {
 		if m, ok := parsedContent.(map[string]interface{}); ok {
+			if k, ok := m["kind"].(string); ok && k != "" {
+				itemType = k
+			}
+			if mid, ok := m["id"].(string); ok && mid != "" {
+				id = mid
+			}
 			if t, ok := m["title"].(string); ok && t != "" {
 				title = t
 			}
-			if s, ok := m["slug"].(string); ok && s != "" {
-				slug = s
+			if sl, ok := m["slug"].(string); ok && sl != "" {
+				slug = sl
+			}
+			if pid, ok := m["parent_id"].(string); ok && pid != "" {
+				parentID = &pid
+			} else if pid, ok := m["parentId"].(string); ok && pid != "" {
+				parentID = &pid
 			}
 		}
 	}
 	_ = s.manifestMgr.UpdateItem(repoPath, domain.ManifestItem{
 		ID:        id,
 		Type:      itemType,
+		Kind:      itemType,
+		ParentID:  parentID,
 		Path:      relPath,
 		Title:     title,
 		Slug:      slug,
 		Size:      int64(len(formattedBytes)),
 		UpdatedAt: time.Now(),
 	})
+
+	// Mirror saved node file into unified nodes DB when available
+	if s.nodeService != nil && (strings.HasPrefix(relPath, NodesDirName+"/") || strings.HasPrefix(relPath, "docs/") || strings.HasPrefix(relPath, "canvases/")) {
+		var nodeFile *GitNodeFile
+		if strings.HasPrefix(relPath, NodesDirName+"/") {
+			nodeFile, _ = DecodeNodeFromGitJSON(formattedBytes, id)
+		}
+		if nodeFile == nil {
+			nodeFile = DecodeLegacyFileToNode(relPath, formattedBytes, time.Now())
+		}
+		_, _ = s.nodeService.SyncNodes(ctx, userID, docsDto.SyncNodesRequest{
+			Nodes: []docsDto.NodeSyncItem{GitNodeFileToSyncItem(nodeFile)},
+		})
+	}
 
 	// Keep backend docs table in sync with the saved workspace file
 	if itemType == "doc" && s.docsService != nil {

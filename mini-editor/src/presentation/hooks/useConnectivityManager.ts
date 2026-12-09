@@ -21,6 +21,8 @@ import { pingServer } from "@/infrastructure/api/sessionBootstrap";
 import { replayOutbox } from "@/infrastructure/tauri/syncEngine";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { cacheDoc } from "@/infrastructure/tauri/docCacheService";
+import { syncFoldersWithServer } from "@/infrastructure/tauri/folderService";
+import { syncNodesWithServer } from "@/infrastructure/tauri/nodeCacheService";
 import { githubApi } from "@/infrastructure/api/githubApi";
 import { docsApi } from "@/infrastructure/api/docsApi";
 
@@ -122,6 +124,8 @@ export function useConnectivityManager() {
                 await cacheDoc(doc);
               }
             }
+            await syncFoldersWithServer().catch(() => {});
+            await syncNodesWithServer().catch(() => {});
             dispatch(docsApi.util.invalidateTags(["Doc"]));
           } catch {
             // Not fatal

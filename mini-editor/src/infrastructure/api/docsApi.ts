@@ -5,6 +5,7 @@ import { parseOrHashId } from "@/core/utils/idUtils";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { getAccessToken } from "@/infrastructure/tauri/authBridge";
 import { enqueue, clearQueueForEntity } from "@/infrastructure/tauri/outboxService";
+import { syncFoldersWithServer } from "@/infrastructure/tauri/folderService";
 import { clearTombstones, clearAllTombstones } from "@/infrastructure/tauri/tombstoneService";
 
 export type DeleteScope = "local" | "server";
@@ -43,10 +44,23 @@ function extractRemoteSyncError(err: unknown): { message: string; isNetwork: boo
 
 function toGoDocPayload(body: DocRequest, localId?: number) {
   const slug = body.slug || (localId && localId > 0 ? `doc-${localId}` : undefined);
+  let parentId: string | null | undefined;
+  if (body.metadata) {
+    try {
+      const parsed = JSON.parse(body.metadata) as { folderId?: string | null };
+      if (parsed && "folderId" in parsed) {
+        parentId = parsed.folderId ?? null;
+      }
+    } catch {
+      // ignore non-JSON metadata
+    }
+  }
   return {
     title: body.title || "Untitled",
     ...(slug ? { slug } : {}),
     content: body.content ?? "",
+    ...(body.metadata !== undefined ? { metadata: body.metadata ?? "" } : {}),
+    ...(parentId !== undefined ? { parent_id: parentId } : {}),
     status: normalizeDocStatus(body.status) === 1 ? "PUBLISHED" : "DRAFT",
   };
 }
@@ -68,12 +82,20 @@ export function normalizeRemoteDoc(raw: unknown): DocDto {
         : parseOrHashId(String(rawId ?? uuid ?? Date.now()), "doc-");
   const lastSync = (obj.lastSync as string | null) ?? (obj.updated_at as string | null) ?? null;
   const updatedAt = (obj.updatedAt as string | null) ?? (obj.updated_at as string | null) ?? lastSync;
+  const rawMetadata = (obj.metadata as string | null) ?? null;
+  const rawParentId = typeof obj.parent_id === "string" && obj.parent_id ? obj.parent_id : null;
+  const metadata =
+    rawMetadata && rawMetadata.trim() !== ""
+      ? rawMetadata
+      : rawParentId
+        ? JSON.stringify({ folderId: rawParentId })
+        : null;
   return {
     id: numId,
     title: typeof obj.title === "string" ? obj.title : "Untitled",
     content: (obj.content as string | null) ?? null,
     plainText: (obj.plainText as string | null) ?? null,
-    metadata: (obj.metadata as string | null) ?? null,
+    metadata,
     status: normalizeDocStatus(obj.status),
     lastSync,
     updatedAt,
@@ -102,6 +124,7 @@ export const docsApi = baseApi.injectEndpoints({
               try {
                 const token = await getAccessToken();
                 if (token && token !== "local-standalone-token") {
+                  void syncFoldersWithServer().catch(() => {});
                   const { page = 0, size = 20, sortBy = "updatedAt", sortDirection = "DESC" } = args || {};
                   const res = await fetchWithBaseQuery({
                     url: "/docs/list",
@@ -792,6 +815,7 @@ export const docsApi = baseApi.injectEndpoints({
           if (isTauri()) {
             await deduplicateLocalDocs();
           }
+          await syncFoldersWithServer().catch(() => {});
         }
 
         return { data: { restored, count: restored.length } };
