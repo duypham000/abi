@@ -8,6 +8,8 @@ import { useSearchDocsQuery } from '@/infrastructure/api/docsApi'
 import { useSearchNotesQuery } from '@/infrastructure/api/notesApi'
 import { useSearchCanvasQuery } from '@/infrastructure/api/canvasApi'
 import { useDocPopup } from '@/presentation/hooks/useDocPopup'
+import { openInMainWindow } from '@/presentation/hooks/useOpenInMainWindow'
+import { isMobile, isTauri } from '@/infrastructure/platform'
 import { useGoldenLayout } from '@/presentation/layout/golden/GoldenLayoutContext'
 import { PANEL_TYPES } from '@/presentation/layout/golden/panelRegistry'
 
@@ -67,17 +69,39 @@ export function WindowsSearch() {
   // Reset selection when results change
   useEffect(() => { setSelectedIndex(0) }, [filteredData])
 
+  const closeOverlayIfStandalone = () => {
+    if (!layout && isTauri() && !isMobile()) {
+      void import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => getCurrentWindow().close())
+        .catch(() => {})
+    }
+  }
+
   const handleSelectItem = (item: SearchItem, openInEditor = false) => {
     if (item.type === 'document') {
       if (openInEditor) {
         if (layout) {
           openPanel(PANEL_TYPES.DOC_EDITOR, { id: Number(item.id) }, { title: item.title || 'Document' })
+        } else if (isTauri() && !isMobile()) {
+          void openInMainWindow(PANEL_TYPES.DOC_EDITOR, { id: Number(item.id) }, item.title || 'Document')
+          closeOverlayIfStandalone()
         } else {
           navigate(`/docs/${item.id}`)
         }
       } else {
-        openDocPopup(Number(item.id))
-        navigate(-1)
+        void openDocPopup(Number(item.id))
+        if (isMobile()) {
+          navigate(-1)
+        } else {
+          closeOverlayIfStandalone()
+        }
+      }
+    } else if (item.type === 'canvas') {
+      if (layout) {
+        openPanel(PANEL_TYPES.CANVAS_EDITOR, { id: Number(item.id) }, { title: item.title || 'Canvas' })
+      } else if (isTauri() && !isMobile()) {
+        void openInMainWindow(PANEL_TYPES.CANVAS_EDITOR, { id: Number(item.id) }, item.title || 'Canvas')
+        closeOverlayIfStandalone()
       }
     }
   }

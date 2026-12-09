@@ -17,6 +17,10 @@ const MobileShell = lazy(() =>
 );
 const DocEditorPage = lazy(() => import("@/presentation/features/docs/pages/DocEditorPage"));
 const DocPopupPage = lazy(() => import("@/presentation/features/docs/pages/DocPopupPage"));
+const DocDraftPopupPage = lazy(
+  () => import("@/presentation/features/docs/pages/DocPopupPage/DocDraftPopupPage")
+);
+const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
 const FileListPage = lazy(() => import("@/presentation/features/files/pages/FileListPage/FileListPage"));
 const TrashPage = lazy(() => import("@/presentation/features/files/pages/TrashPage/TrashPage"));
 const PanelPopupPage = lazy(() => import("@/presentation/features/panels/pages/PanelPopupPage/PanelPopupPage"));
@@ -43,7 +47,10 @@ function App() {
             <Route path="/trash" element={<TrashPage />} />
             <Route path="/docs" element={<FileListPage />} />
             <Route path="/canvas" element={<FileListPage />} />
+            <Route path="/search" element={<SearchOverlayPage />} />
+            <Route path="/docs/draft/:localId" element={<DocDraftPopupPage />} />
             <Route path="/docs/:id" element={<DocEditorPage />} />
+            <Route path="/doc-popup/draft/:localId" element={<DocDraftPopupPage />} />
             <Route path="/doc-popup/:id" element={<DocPopupPage />} />
             <Route path="/panel-popup/:panelType" element={<PanelPopupPage />} />
             <Route path="/settings" element={<SettingsPage />}>

@@ -53,6 +53,7 @@ pub fn emit_main_visibility<R: tauri::Runtime, E: Emitter<R>>(
 #[cfg(desktop)]
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         emit_main_visibility(&w, true, "show-main");
@@ -83,6 +84,7 @@ const SEARCH_BOTTOM_GAP: f64 = 24.0;
 pub fn open_search(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(SEARCH) {
         position_search(&w);
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -125,6 +127,7 @@ fn position_search(w: &tauri::WebviewWindow) {
 pub fn open_doc(app: &AppHandle, id: i64) {
     let label = format!("doc-popup-{id}");
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -184,6 +187,7 @@ fn title_for_panel(panel_type: &str) -> &'static str {
 pub fn open_draft(app: &AppHandle, local_id: &str) {
     let label = format!("doc-popup-draft-{local_id}");
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
