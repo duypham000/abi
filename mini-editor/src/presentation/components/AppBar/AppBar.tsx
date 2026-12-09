@@ -7,10 +7,7 @@ import { useWindowControls } from "@/presentation/hooks/useWindowControls";
 import { isMobile } from "@/infrastructure/platform";
 import { openCommandPalette } from "@/presentation/features/command-palette";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
-import {
-  preloadAgentPanel,
-  preloadWorkflowPanel,
-} from "@/presentation/features/agent/preloadAgentResources";
+import { warmAgentIntent } from "@/presentation/features/agent/preloadAgentResources";
 import { useGoldenLayout } from "@/presentation/layout/golden/GoldenLayoutContext";
 import { PANEL_TYPES } from "@/presentation/layout/golden/panelRegistry";
 import {
@@ -117,8 +114,8 @@ export function AppBar({ variant = "dashboard" }: AppBarProps) {
               type="button"
               className="appbar-agent-btn"
               onClick={() => openPanel(PANEL_TYPES.WORKFLOW, {}, { title: "Workflow", singleton: true })}
-              onMouseEnter={() => void preloadWorkflowPanel()}
-              onFocus={() => void preloadWorkflowPanel()}
+              onMouseEnter={() => void warmAgentIntent("workflow")}
+              onFocus={() => void warmAgentIntent("workflow")}
               title="Open Agent Workflow Tab"
               aria-label="Open Agent Workflow"
               data-tauri-drag-region={false}
@@ -130,8 +127,8 @@ export function AppBar({ variant = "dashboard" }: AppBarProps) {
               type="button"
               className={`appbar-agent-btn${isAgentDockOpen ? " is-active" : ""}`}
               onClick={toggleAgentDock}
-              onMouseEnter={() => void preloadAgentPanel()}
-              onFocus={() => void preloadAgentPanel()}
+              onMouseEnter={() => void warmAgentIntent("panel")}
+              onFocus={() => void warmAgentIntent("panel")}
               title={`Toggle AI Agent (${isMac ? "⌘⇧A" : "Ctrl+Shift+A"})`}
               aria-label="Toggle AI Agent"
               aria-pressed={isAgentDockOpen}

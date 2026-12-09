@@ -9,6 +9,10 @@ import {
   XIcon,
   MonitorIcon,
 } from "lucide-react";
+import {
+  isWindowActive,
+  subscribeMainWindowVisibility,
+} from "@/infrastructure/tauri/windowLifecycle";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -89,11 +93,33 @@ export function WindowsTab() {
     }
   }, []);
 
-  // Initial load + re-fetch every 5 s to catch windows opening/closing
+  // Initial load + re-fetch every 5 s (paused while window is hidden in tray)
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 5000);
-    return () => clearInterval(id);
+    let id: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (id) return;
+      void refresh();
+      id = setInterval(refresh, 5000);
+    };
+    const stop = () => {
+      if (id) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+
+    if (isWindowActive()) {
+      start();
+    }
+    const unsub = subscribeMainWindowVisibility((visible) => {
+      if (visible) start();
+      else stop();
+    });
+
+    return () => {
+      unsub();
+      stop();
+    };
   }, [refresh]);
 
   const busy = (label: string) => pending.has(label);

@@ -187,6 +187,16 @@ const appSlice = createSlice({
       };
     },
 
+    syncPreloadSnapshot(state, action: PayloadAction<PreloadProgressState>) {
+      state.preload = {
+        active: Boolean(action.payload.active),
+        total: Number(action.payload.total) || 0,
+        completed: Number(action.payload.completed) || 0,
+        currentLabel: action.payload.currentLabel || "",
+        lastCompletedAt: action.payload.lastCompletedAt ?? state.preload.lastCompletedAt,
+      };
+    },
+
     // Foreground/user-triggered operation progress (file move, copy, delete, import, etc.)
     startActivity(state, action: PayloadAction<{ label: string; total?: number }>) {
       state.activity = {
@@ -234,7 +244,7 @@ export const {
   setPageTitle,
   setConnectivity, connectionLost, goOffline, startReconnecting, backOnline,
   setOnline,
-  startPreload, advancePreload, finishPreload,
+  startPreload, advancePreload, finishPreload, syncPreloadSnapshot,
   startActivity, advanceActivity, finishActivity, clearActivity,
 } = appSlice.actions;
 

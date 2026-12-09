@@ -1,3 +1,4 @@
+import { Suspense, lazy, type ReactNode } from "react";
 import { Separator } from "@/components/ui/separator";
 import {
   Attachment,
@@ -9,15 +10,6 @@ import type { AgentUIMessagePart } from "@/core/interfaces/agent";
 import { isToolUIPart } from "ai";
 import { AgentMarkdownResponse } from "../AgentDeeplinkChip";
 import {
-  CommitCard,
-  EnvVarsCard,
-  FileTreeCard,
-  SchemaDisplayCard,
-  StackTraceCard,
-  TerminalCard,
-  TestResultsCard,
-} from "./DevOpsPartsRenderer";
-import {
   ChainOfThoughtCard,
   PlanCard,
   ReasoningBlock,
@@ -25,6 +17,45 @@ import {
 } from "./ReasoningAndPlanRenderer";
 import { MessageSourcesBlock } from "./RichMediaPartsRenderer";
 import { ToolPartRenderer } from "./ToolPartRenderer";
+
+// Lazy-load DevOps part renderers (terminal/ansi-to-react, stack trace, test results,
+// file tree, commit, schema display, env vars) on demand so standard text/tool chats
+// never parse heavy DevOps UI dependencies upfront.
+const LazyTerminalCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.TerminalCard }))
+);
+const LazyTestResultsCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.TestResultsCard }))
+);
+const LazyStackTraceCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.StackTraceCard }))
+);
+const LazyFileTreeCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.FileTreeCard }))
+);
+const LazyCommitCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.CommitCard }))
+);
+const LazySchemaDisplayCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.SchemaDisplayCard }))
+);
+const LazyEnvVarsCard = lazy(() =>
+  import("./DevOpsPartsRenderer").then((m) => ({ default: m.EnvVarsCard }))
+);
+
+function DevOpsPartSuspense({ children }: { children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="my-1.5 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+          Loading block…
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 export interface AgentPartRendererProps {
   part: AgentUIMessagePart;
@@ -121,25 +152,53 @@ export function AgentPartRenderer({
       return <ChainOfThoughtCard data={part.data} />;
 
     case "data-terminal":
-      return <TerminalCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyTerminalCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-test-results":
-      return <TestResultsCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyTestResultsCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-stack-trace":
-      return <StackTraceCard data={part.data} onSendFollowUp={onSendFollowUp} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyStackTraceCard data={part.data} onSendFollowUp={onSendFollowUp} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-file-tree":
-      return <FileTreeCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyFileTreeCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-commit":
-      return <CommitCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyCommitCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-schema-display":
-      return <SchemaDisplayCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazySchemaDisplayCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     case "data-env-vars":
-      return <EnvVarsCard data={part.data} />;
+      return (
+        <DevOpsPartSuspense>
+          <LazyEnvVarsCard data={part.data} />
+        </DevOpsPartSuspense>
+      );
 
     default:
       return null;

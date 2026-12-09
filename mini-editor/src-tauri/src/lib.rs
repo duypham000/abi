@@ -23,6 +23,7 @@ pub fn run() {
 
     builder
         .manage(commands::auth_commands::AuthCore::new())
+        .manage(commands::sync_commands::AppSyncCoordinator::new())
         .setup(|app| {
             // Resolve the platform token store (no-op except on Android, where it
             // caches the app-private file path used to persist the refresh token).
@@ -86,6 +87,10 @@ pub fn run() {
                         }
                     })
                     .build(app)?;
+
+                // App-lifecycle background sync ticker (keeps SQLite caches warm
+                // across the app lifetime regardless of main window visibility).
+                commands::sync_commands::spawn_app_sync_ticker(app.handle().clone());
             }
             Ok(())
         })
@@ -103,6 +108,11 @@ pub fn run() {
                     "main" => {
                         api.prevent_close();
                         let _ = _window.hide();
+                        commands::window_commands::emit_main_visibility(
+                            _window,
+                            false,
+                            "close-to-tray",
+                        );
                     }
                     _ => {}
                 }
@@ -152,6 +162,11 @@ pub fn run() {
             commands::crypto_commands::cmd_encrypt,
             commands::crypto_commands::cmd_decrypt,
             commands::translate_commands::cmd_translate,
+            commands::sync_commands::sync_try_acquire_lease,
+            commands::sync_commands::sync_release_lease,
+            commands::sync_commands::sync_publish_progress,
+            commands::sync_commands::sync_get_progress,
+            commands::sync_commands::sync_broadcast_cache_invalidation,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

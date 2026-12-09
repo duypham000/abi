@@ -1,7 +1,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { store } from "@/presentation/store";
 import { setUser, LOCAL_USER, decodeUser } from "@/presentation/store/authSlice";
-import { setOnline } from "@/presentation/store/appSlice";
+import { setOnline, syncPreloadSnapshot } from "@/presentation/store/appSlice";
 import type { AuthUser, UserDto } from "@/core/interfaces/auth";
 import {
   getLastAuthedUser,
@@ -9,10 +9,21 @@ import {
 } from "@/presentation/features/bootstrap/hydrate";
 import * as authBridge from "@/infrastructure/tauri/authBridge";
 import {
+  getAppSyncProgress,
+  subscribeAppSyncProgress,
+  subscribeAppSyncTick,
+  type AppSyncProgressSnapshot,
+} from "@/infrastructure/tauri/appSyncBridge";
+import {
   getCachedResourceSync,
+  initResourceCacheSync,
   RESOURCE_CACHE_KEYS,
 } from "@/infrastructure/tauri/resourceCacheService";
-import { runWorkspacePreloader } from "@/infrastructure/preload/workspacePreloader";
+import {
+  isMainWindow,
+  subscribeMainWindowVisibility,
+} from "@/infrastructure/tauri/windowLifecycle";
+import { ensureAppResourcesFresh } from "@/infrastructure/preload/workspacePreloader";
 import { Loading } from "@/presentation/components/ui/Loading/Loading";
 import App from "@/App";
 
@@ -39,9 +50,33 @@ export default function MainGate() {
     let active = true;
 
     const bootstrap = async () => {
-      // 1. Fast local SQLite hydration (settings, cached user, resource_cache L1, agentStore)
+      // 0. Enable cross-window SQLite cache coherency immediately
+      initResourceCacheSync();
+
+      // 1. Fast local SQLite hydration (settings, cached user, resource_cache L1)
       await hydrateFromStorage();
       if (!active) return;
+
+      // Hydrate canonical app-level preload progress from Rust (fallback SQLite)
+      const liveProgress = await getAppSyncProgress();
+      const persistedProgress = getCachedResourceSync<AppSyncProgressSnapshot>(
+        RESOURCE_CACHE_KEYS.SYNC_PROGRESS_SNAPSHOT
+      )?.data;
+      const initialProgress =
+        liveProgress && (liveProgress.active || liveProgress.lastCompletedAt)
+          ? liveProgress
+          : persistedProgress;
+      if (initialProgress) {
+        store.dispatch(
+          syncPreloadSnapshot({
+            active: initialProgress.active,
+            total: initialProgress.total,
+            completed: initialProgress.completed,
+            currentLabel: initialProgress.currentLabel,
+            lastCompletedAt: initialProgress.lastCompletedAt,
+          })
+        );
+      }
 
       let resolvedRealUser = false;
 
@@ -71,7 +106,7 @@ export default function MainGate() {
             const decoded = decodeUser(freshToken);
             if (decoded) {
               store.dispatch(setUser(mergeWithCachedProfile(decoded)));
-              void runWorkspacePreloader({ forceRemote: true });
+              void ensureAppResourcesFresh({ reason: "auth-changed", forceRemote: true });
             }
           });
         }
@@ -104,7 +139,7 @@ export default function MainGate() {
           const decoded = decodeUser(token);
           if (decoded) {
             store.dispatch(setUser(mergeWithCachedProfile(decoded)));
-            void runWorkspacePreloader({ forceRemote: true });
+            void ensureAppResourcesFresh({ reason: "auth-changed", forceRemote: true });
             return;
           }
         }
@@ -115,7 +150,7 @@ export default function MainGate() {
             const decoded = decodeUser(fresh);
             if (decoded) {
               store.dispatch(setUser(mergeWithCachedProfile(decoded)));
-              void runWorkspacePreloader({ forceRemote: true });
+              void ensureAppResourcesFresh({ reason: "auth-changed", forceRemote: true });
             }
           }
         }
@@ -150,13 +185,44 @@ export default function MainGate() {
       });
     }
 
-    // Kick off non-blocking background resource preload shortly after first paint
+    // Subscribe every window to canonical App-level sync progress & ticker events
+    const unsubProgress = subscribeAppSyncProgress((snapshot) => {
+      store.dispatch(
+        syncPreloadSnapshot({
+          active: snapshot.active,
+          total: snapshot.total,
+          completed: snapshot.completed,
+          currentLabel: snapshot.currentLabel,
+          lastCompletedAt: snapshot.lastCompletedAt,
+        })
+      );
+    });
+
+    const unsubAppTick = subscribeAppSyncTick(() => {
+      void ensureAppResourcesFresh({ reason: "app-tick" });
+    });
+
+    // Trigger non-blocking TTL-aware check shortly after first paint.
+    // Protected by Rust single-writer lease + SQLite TTLs (0ms no-op if already fresh).
     const preloadTimer = window.setTimeout(() => {
-      void runWorkspacePreloader();
+      void ensureAppResourcesFresh({ reason: "window-mount" });
     }, 50);
+
+    // Revalidate stale domains whenever main window wakes up from system tray
+    let unsubVisibility: (() => void) | undefined;
+    if (isMainWindow()) {
+      unsubVisibility = subscribeMainWindowVisibility((visible) => {
+        if (visible) {
+          void ensureAppResourcesFresh({ reason: "window-shown" });
+        }
+      });
+    }
 
     return () => {
       cancelCoord?.();
+      unsubProgress();
+      unsubAppTick();
+      unsubVisibility?.();
       window.clearTimeout(preloadTimer);
     };
   }, [bootReady]);
