@@ -25,11 +25,17 @@ import {
 } from "@/infrastructure/api/agentApi";
 import "./AgyAccountsSection.scss";
 
-interface QuotaItem {
+interface QuotaRow {
   key: string;
   label: string;
   pct: number;
   resetText: string;
+}
+
+interface QuotaGroupView {
+  key: string;
+  name: string;
+  rows: QuotaRow[];
 }
 
 function formatResetTime(raw?: string): string {
@@ -37,7 +43,7 @@ function formatResetTime(raw?: string): string {
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return raw;
   const diffMs = dt.getTime() - Date.now();
-  if (diffMs <= 0) return "now";
+  if (diffMs <= 0) return "";
   const totalMins = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMins / (60 * 24));
   const hours = Math.floor((totalMins % (60 * 24)) / 60);
@@ -47,24 +53,77 @@ function formatResetTime(raw?: string): string {
   return `${mins}m`;
 }
 
-function flattenBuckets(usage?: AgyUsageResponse): QuotaItem[] {
+function formatBucketLabel(name?: string, window?: string, id?: string): string {
+  const n = (name || "").trim();
+  const w = (window || "").trim();
+  if (n && w && !n.toLowerCase().includes(w.toLowerCase())) {
+    return `${n} (${w})`;
+  }
+  return n || (w ? `${w} limit` : id || "Limit");
+}
+
+function buildQuotaGroups(usage?: AgyUsageResponse): QuotaGroupView[] {
   const groups = usage?.quota?.groups;
   if (!Array.isArray(groups)) return [];
-  const out: QuotaItem[] = [];
-  for (const g of groups) {
-    for (const b of g.buckets || []) {
-      const name = b.name || b.id || g.name || "Model";
-      const win = b.window ? ` ${b.window}` : "";
+  const out: QuotaGroupView[] = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    const buckets = g.buckets || [];
+    if (!buckets.length) continue;
+    const rows: QuotaRow[] = buckets.map((b, bi) => {
       const frac = typeof b.remaining_fraction === "number" ? b.remaining_fraction : 0;
-      out.push({
-        key: `${g.name || "g"}-${b.id || b.name || out.length}`,
-        label: `${name}${win}`.trim(),
+      return {
+        key: `${gi}-${b.id || b.name || bi}`,
+        label: formatBucketLabel(b.name, b.window, b.id),
         pct: Math.max(0, Math.min(100, Math.round(frac * 100))),
         resetText: formatResetTime(b.reset_time),
-      });
-    }
+      };
+    });
+    out.push({
+      key: `${g.name || "group"}-${gi}`,
+      name: g.name || "Models",
+      rows,
+    });
   }
   return out;
+}
+
+function QuotaRing({ pct, level }: { pct: number; level: "is-ok" | "is-warn" | "is-low" }) {
+  const size = 18;
+  const stroke = 2.2;
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const offset = circumference * (1 - pct / 100);
+  return (
+    <svg
+      className={`agy-quota-ring ${level}`}
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      aria-hidden="true"
+    >
+      <circle
+        className="agy-quota-ring-track"
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        fill="none"
+        strokeWidth={stroke}
+      />
+      <circle
+        className="agy-quota-ring-fill"
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        fill="none"
+        strokeWidth={stroke}
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+        strokeLinecap="round"
+        transform={`rotate(-90 ${size / 2} ${size / 2})`}
+      />
+    </svg>
+  );
 }
 
 function getInitials(acc: AgyAccount): string {
@@ -346,7 +405,7 @@ export default function AgyAccountsSection() {
         <div className="agy-profile-list">
           {filteredAccounts.map((acc) => {
             const usage = usageByAccount[acc.id];
-            const buckets = flattenBuckets(usage);
+            const quotaGroups = buildQuotaGroups(usage);
             const credits = usage?.credits?.remaining_credits;
             const isRowRefreshing = Boolean(refreshingIds[acc.id]);
             const displayTitle = acc.label || acc.email || acc.id;
@@ -415,30 +474,38 @@ export default function AgyAccountsSection() {
                   </div>
                 </div>
 
-                {/* Inline Quota Bars (shown cleanly when loaded or error) */}
+                {/* Grouped Usage List with Circular Progress Rings */}
                 {acc.lastError ? (
                   <div className="agy-card-alert">{acc.lastError}</div>
-                ) : buckets.length > 0 ? (
-                  <div className="agy-quota-strip">
-                    {buckets.map((b) => {
-                      const level = b.pct <= 15 ? "is-low" : b.pct <= 40 ? "is-warn" : "is-ok";
-                      return (
-                        <div key={b.key} className={`agy-quota-item ${level}`}>
-                          <div className="agy-quota-top">
-                            <span className="agy-quota-label" title={b.label}>
-                              {b.label}
-                            </span>
-                            <span className="agy-quota-val">
-                              {b.resetText && <span className="agy-quota-reset">{b.resetText}</span>}
-                              <strong>{b.pct}%</strong>
-                            </span>
-                          </div>
-                          <div className="agy-quota-bar">
-                            <div className="agy-quota-bar-fill" style={{ width: `${b.pct}%` }} />
-                          </div>
+                ) : quotaGroups.length > 0 ? (
+                  <div className="agy-usage-panel">
+                    {quotaGroups.map((group) => (
+                      <div key={group.key} className="agy-usage-group">
+                        <div className="agy-usage-group-title">{group.name}</div>
+                        <div className="agy-usage-rows">
+                          {group.rows.map((row) => {
+                            const level =
+                              row.pct <= 15 ? "is-low" : row.pct <= 40 ? "is-warn" : "is-ok";
+                            return (
+                              <div key={row.key} className="agy-usage-row">
+                                <div className="agy-usage-row-left">
+                                  <span className="agy-usage-limit">{row.label}</span>
+                                  {row.resetText && row.pct < 100 && (
+                                    <span className="agy-usage-reset">
+                                      Resets in {row.resetText}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="agy-usage-row-right">
+                                  <span className={`agy-usage-pct ${level}`}>{row.pct}% left</span>
+                                  <QuotaRing pct={row.pct} level={level} />
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
+                      </div>
+                    ))}
                   </div>
                 ) : usage?.warnings?.length ? (
                   <div className="agy-card-alert" title={usage.warnings.join("\n")}>

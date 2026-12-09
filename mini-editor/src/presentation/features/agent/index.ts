@@ -49,8 +49,12 @@ export {
 export {
   preloadAgentPanel,
   preloadWorkflowPanel,
+  preloadAgentInspector,
+  preloadAgentPlanPage,
   preloadAgentSecondaryTabs,
+  warmAgentIntent,
   scheduleBackgroundAgentPreload,
+  type AgentWarmTarget,
 } from "./preloadAgentResources";
 export {
   useAgentRuntime,

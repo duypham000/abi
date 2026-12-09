@@ -1,7 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useDispatch, useSelector } from "react-redux";
+import { message } from "antd";
 import { RootState, AppDispatch } from "@/presentation/store";
 import {
+  DEFAULT_SHORTCUTS,
   updateShortcut,
   resetShortcuts,
   ShortcutSettings,
@@ -131,13 +133,33 @@ function buildCombo(tokens: KeyToken[]): {
   };
 }
 
+function formatAccelForDisplay(accel: string): string {
+  const isMac =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
+  return accel
+    .split("+")
+    .map((part) => {
+      if (part === "CommandOrControl") return isMac ? "Cmd" : "Ctrl";
+      if (part === "Control") return "Ctrl";
+      if (part === "Super") return isMac ? "Cmd" : "Win";
+      return part;
+    })
+    .join("+");
+}
+
 interface ShortcutRecorderProps {
   value: string;
+  savedValue: string;
   onChange: (value: string) => void;
   onConflict?: (accel: string) => string | null;
 }
 
-function ShortcutRecorder({ value, onChange, onConflict }: ShortcutRecorderProps) {
+function ShortcutRecorder({
+  value,
+  savedValue,
+  onChange,
+  onConflict,
+}: ShortcutRecorderProps) {
   const [recording, setRecording] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
@@ -189,8 +211,9 @@ function ShortcutRecorder({ value, onChange, onConflict }: ShortcutRecorderProps
       stop();
 
       // Best-effort OS-level check: warn if the combo is already registered as
-      // a global shortcut. Only surfaces when no local conflict was found.
-      if (!local) {
+      // a global shortcut by another app/binding. Skip if it is already this
+      // action's own saved shortcut or a local duplicate was already reported.
+      if (!local && accel !== savedValue) {
         isShortcutRegistered(accel)
           .then((taken) => {
             if (taken) setConflict("Phím tắt này đã được đăng ký — sẽ ghi đè");
@@ -198,7 +221,7 @@ function ShortcutRecorder({ value, onChange, onConflict }: ShortcutRecorderProps
           .catch(() => {});
       }
     },
-    [onChange, onConflict, stop]
+    [onChange, onConflict, savedValue, stop]
   );
 
   useEffect(() => {
@@ -234,7 +257,9 @@ function ShortcutRecorder({ value, onChange, onConflict }: ShortcutRecorderProps
     };
   }, [recording, handleKeyDown, handleKeyUp, cancel]);
 
-  const displayValue = recording ? preview ?? "Press keys…" : value;
+  const displayValue = recording
+    ? preview ?? "Press keys…"
+    : formatAccelForDisplay(value);
 
   return (
     <div className="shortcut-recorder-wrap">
@@ -263,38 +288,108 @@ export default function ShortcutSection() {
   const [pending, setPending] = useState<Partial<ShortcutSettings>>({});
   const [saving, setSaving] = useState(false);
 
+  const effectiveShortcuts = useMemo<ShortcutSettings>(
+    () => ({ ...shortcuts, ...pending }),
+    [shortcuts, pending]
+  );
+
   const hasPending = Object.keys(pending).length > 0;
 
+  const hasDuplicateShortcuts = useMemo(() => {
+    const seen = new Set<string>();
+    for (const val of Object.values(effectiveShortcuts)) {
+      const normalized = val.trim().toLowerCase();
+      if (!normalized) continue;
+      if (seen.has(normalized)) return true;
+      seen.add(normalized);
+    }
+    return false;
+  }, [effectiveShortcuts]);
+
   const handleChange = (key: keyof ShortcutSettings, value: string) => {
-    setPending((prev) => ({ ...prev, [key]: value }));
+    setPending((prev) => {
+      if (value === shortcuts[key]) {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return { ...prev, [key]: value };
+    });
   };
 
   const handleSave = async () => {
+    if (hasDuplicateShortcuts) {
+      message.error("Có phím tắt bị trùng nhau. Vui lòng chọn tổ hợp khác.");
+      return;
+    }
+
     setSaving(true);
     try {
-      for (const [key, value] of Object.entries(pending) as [
+      const entries = Object.entries(pending) as [
         keyof ShortcutSettings,
         string
-      ][]) {
+      ][];
+
+      // 1. Unregister all changed old shortcuts first so swapping two shortcuts
+      //    in a single Save never unregisters the newly bound key.
+      const toUnregister = new Set<string>();
+      for (const [key] of entries) {
         const old = shortcuts[key];
-        if (old) {
-          await unregisterShortcut(old).catch(() => {});
-        }
-        await registerShortcut(value, key);
-        dispatch(updateShortcut({ key, value }));
+        if (old) toUnregister.add(old);
       }
-      setPending({});
+      for (const old of toUnregister) {
+        await unregisterShortcut(old).catch(() => {});
+      }
+
+      // 2. Register all changed new shortcuts and persist to Redux/SQLite.
+      const failed: string[] = [];
+      for (const [key, value] of entries) {
+        try {
+          await registerShortcut(value, key);
+          dispatch(updateShortcut({ key, value }));
+        } catch (err) {
+          failed.push(`${SHORTCUT_LABELS[key]} (${String(err)})`);
+          // Restore previous shortcut binding if registration failed.
+          const old = shortcuts[key];
+          if (old) {
+            await registerShortcut(old, key).catch(() => {});
+          }
+        }
+      }
+
+      if (failed.length > 0) {
+        message.error(`Không thể đăng ký phím tắt: ${failed.join(", ")}`);
+      } else {
+        setPending({});
+        message.success("Đã lưu phím tắt");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   const handleReset = async () => {
-    for (const value of Object.values(shortcuts)) {
-      await unregisterShortcut(value).catch(() => {});
+    setSaving(true);
+    try {
+      const uniqueOld = new Set(Object.values(shortcuts).filter(Boolean));
+      for (const value of uniqueOld) {
+        await unregisterShortcut(value).catch(() => {});
+      }
+
+      const defaultEntries = Object.entries(DEFAULT_SHORTCUTS) as [
+        keyof ShortcutSettings,
+        string
+      ][];
+      for (const [key, value] of defaultEntries) {
+        await registerShortcut(value, key).catch(() => {});
+      }
+
+      dispatch(resetShortcuts());
+      setPending({});
+      message.success("Đã khôi phục phím tắt mặc định");
+    } finally {
+      setSaving(false);
     }
-    dispatch(resetShortcuts());
-    setPending({});
   };
 
   const currentValue = (key: keyof ShortcutSettings) =>
@@ -305,7 +400,7 @@ export default function ShortcutSection() {
     (key: keyof ShortcutSettings) => (accel: string): string | null => {
       for (const other of Object.keys(SHORTCUT_LABELS) as (keyof ShortcutSettings)[]) {
         if (other === key) continue;
-        if (currentValue(other) === accel) {
+        if (currentValue(other).toLowerCase() === accel.toLowerCase()) {
           return `Trùng với "${SHORTCUT_LABELS[other]}"`;
         }
       }
@@ -326,6 +421,7 @@ export default function ShortcutSection() {
               </div>
               <ShortcutRecorder
                 value={currentValue(key)}
+                savedValue={shortcuts[key]}
                 onChange={(v) => handleChange(key, v)}
                 onConflict={checkConflict(key)}
               />
@@ -338,11 +434,15 @@ export default function ShortcutSection() {
         <button
           className="settings-btn primary"
           onClick={handleSave}
-          disabled={!hasPending || saving}
+          disabled={!hasPending || saving || hasDuplicateShortcuts}
         >
           {saving ? "Saving…" : "Save"}
         </button>
-        <button className="settings-btn" onClick={handleReset}>
+        <button
+          className="settings-btn"
+          onClick={handleReset}
+          disabled={saving}
+        >
           Reset to defaults
         </button>
       </div>

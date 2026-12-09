@@ -28,6 +28,7 @@ export default function SearchOverlayPage({ panelMode }: SearchOverlayPageProps)
   }, [navigate])
 
   useEffect(() => {
+    const mountedAt = Date.now()
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         handleClose()
@@ -35,6 +36,8 @@ export default function SearchOverlayPage({ panelMode }: SearchOverlayPageProps)
     }
 
     const handleBlur = () => {
+      // Ignore transient blur events while the freshly created overlay settles focus.
+      if (Date.now() - mountedAt < 150) return
       handleClose()
     }
 

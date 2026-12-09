@@ -47,6 +47,7 @@ import type {
   AgentUsageResponse,
 } from "@/infrastructure/agent";
 import { cn } from "@/lib/utils";
+import { preloadAgentInspector } from "../preloadAgentResources";
 import { isTextUIPart } from "ai";
 import {
   ActivityIcon,
@@ -419,6 +420,8 @@ export function AgentHeader({
             <button
               className="agent-wide-only shrink-0 cursor-pointer items-center"
               onClick={onOpenInspectorRuntime}
+              onMouseEnter={() => void preloadAgentInspector()}
+              onFocus={() => void preloadAgentInspector()}
               title={
                 backendError ??
                 `Inspect GemOps runtime & harness${(backendStatus?.sessionsCount ?? 0) > 1 ? ` (${backendStatus?.sessionsCount} warm sessions)` : ""}`
@@ -764,6 +767,12 @@ export function AgentHeader({
                 )}
                 key={tab.id}
                 onClick={() => onSelectViewTab(tab.id)}
+                onMouseEnter={() => {
+                  if (tab.id === "inspector") void preloadAgentInspector();
+                }}
+                onFocus={() => {
+                  if (tab.id === "inspector") void preloadAgentInspector();
+                }}
                 role="tab"
                 type="button"
               >
@@ -778,6 +787,8 @@ export function AgentHeader({
         <button
           className="agent-compact-only agent-xs-hide shrink-0 items-center"
           onClick={onOpenInspectorRuntime}
+          onMouseEnter={() => void preloadAgentInspector()}
+          onFocus={() => void preloadAgentInspector()}
           title={backendError ?? "GemOps Runtime"}
           type="button"
         >

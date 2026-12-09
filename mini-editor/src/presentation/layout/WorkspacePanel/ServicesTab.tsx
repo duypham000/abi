@@ -1,6 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { getGoRootUrl } from "@/infrastructure/api/apiConfig";
+import {
+  isWindowActive,
+  subscribeMainWindowVisibility,
+} from "@/infrastructure/tauri/windowLifecycle";
 
 function healthUrl(): string {
   const root = getGoRootUrl();
@@ -94,11 +98,33 @@ export function ServicesTab() {
     setChecking(false);
   }, []);
 
-  // Initial check + poll every 30 s
+  // Initial check + poll every 30 s (paused while window is hidden in tray)
   useEffect(() => {
-    check();
-    const interval = setInterval(check, 30_000);
-    return () => clearInterval(interval);
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (interval) return;
+      void check();
+      interval = setInterval(check, 30_000);
+    };
+    const stop = () => {
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+
+    if (isWindowActive()) {
+      start();
+    }
+    const unsub = subscribeMainWindowVisibility((visible) => {
+      if (visible) start();
+      else stop();
+    });
+
+    return () => {
+      unsub();
+      stop();
+    };
   }, [check]);
 
   const checkedAt = result?.checkedAt

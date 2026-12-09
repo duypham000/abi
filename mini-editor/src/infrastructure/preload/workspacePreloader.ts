@@ -1,28 +1,37 @@
 /**
- * Background Workspace Resource Preloader
+ * App-Lifecycle TTL-Aware Resource Coordinator
  *
- * Runs right after the main window mounts (without blocking first paint) and
- * warms SQLite caches, RTK Query caches, Agent backend metadata, and lazy UI
- * chunks for all core features (`auth/settings`, `docs`, `canvas`, `git`, `agent`).
- *
- * Progress is published to `appSlice.preload` so `WorkspaceStatusBar` displays
- * live status while background tasks run.
+ * Sync & preload lifecycle belongs to the APP PROCESS (not the `main` window):
+ * 1. Any open window (`main`, `doc-popup-*`, `panel-popup-*`, `search-overlay`)
+ *    can trigger `ensureAppResourcesFresh()` when SQLite caches are stale.
+ * 2. Rust `AppSyncCoordinator` grants a single-writer lease so at most ONE
+ *    window executes network sync at a time across the entire app.
+ * 3. Progress is published to Rust + SQLite (`sync:progress_snapshot`) and
+ *    broadcast to ALL windows via `"tomo:sync-progress"`.
+ * 4. All fetched data is written to SQLite WAL (`resource_cache`, `docs`, `canvas`)
+ *    and broadcast via `"tomo:cache-updated"` so every window shares 100% of
+ *    the cache with 0 redundant HTTP calls.
  */
 
 import { store } from "@/presentation/store";
-import {
-  advancePreload,
-  finishPreload,
-  startPreload,
-} from "@/presentation/store/appSlice";
+import { syncPreloadSnapshot } from "@/presentation/store/appSlice";
 import { decodeUser, setUser } from "@/presentation/store/authSlice";
 import type { UserDto } from "@/core/interfaces/auth";
 import * as authBridge from "@/infrastructure/tauri/authBridge";
 import { isTauri } from "@/infrastructure/tauri/sqliteDb";
 import { isAutostartEnabled } from "@/infrastructure/tauri/autostartService";
+import {
+  publishSyncProgress,
+  releaseSyncLease,
+  tryAcquireSyncLease,
+  type AppSyncProgressSnapshot,
+} from "@/infrastructure/tauri/appSyncBridge";
+import { getCurrentWindowLabel } from "@/infrastructure/tauri/windowLifecycle";
 import { cacheDoc, deduplicateLocalDocs } from "@/infrastructure/tauri/docCacheService";
 import {
   getCachedResourceSync,
+  isCachedResourceFresh,
+  preloadAllCachedResources,
   RESOURCE_CACHE_KEYS,
   RESOURCE_CACHE_TTLS,
   setCachedResource,
@@ -32,17 +41,10 @@ import { docsApi } from "@/infrastructure/api/docsApi";
 import { canvasApi } from "@/infrastructure/api/canvasApi";
 import { githubApi } from "@/infrastructure/api/githubApi";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
-import {
-  preloadAgentPanel,
-  preloadAgentSecondaryTabs,
-  preloadWorkflowPanel,
-} from "@/presentation/features/agent/preloadAgentResources";
 
-const PRELOAD_TOTAL_STEPS = 6;
 const STEP_TIMEOUT_MS = 8000;
 
-let preloadInFlight: Promise<void> | null = null;
-let initialPreloadDone = false;
+let localSyncInFlight: Promise<void> | null = null;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([
@@ -57,261 +59,434 @@ async function hasRealSessionToken(): Promise<string | null> {
   return token;
 }
 
+export type WorkspaceSyncReason =
+  | "boot"
+  | "window-mount"
+  | "window-shown"
+  | "app-tick"
+  | "auth-changed"
+  | "manual";
+
 export interface RunPreloaderOptions {
+  reason?: WorkspaceSyncReason;
   forceRemote?: boolean;
+}
+
+interface SyncTask {
+  id: string;
+  label: string;
+  run: (token: string | null, forceRemote: boolean) => Promise<void>;
+}
+
+async function broadcastProgress(
+  snapshot: AppSyncProgressSnapshot,
+  persistToSqlite = false
+): Promise<void> {
+  store.dispatch(
+    syncPreloadSnapshot({
+      active: snapshot.active,
+      total: snapshot.total,
+      completed: snapshot.completed,
+      currentLabel: snapshot.currentLabel,
+      lastCompletedAt: snapshot.lastCompletedAt,
+    })
+  );
+  await publishSyncProgress(snapshot);
+  if (persistToSqlite) {
+    await setCachedResource(
+      RESOURCE_CACHE_KEYS.SYNC_PROGRESS_SNAPSHOT,
+      snapshot,
+      RESOURCE_CACHE_TTLS.SYNC_PROGRESS_SNAPSHOT
+    );
+  }
+}
+
+/**
+ * Revalidate stale app-wide domains based on persisted SQLite WAL TTLs.
+ * Protected by the Rust single-writer lease so multiple windows never duplicate work.
+ */
+export async function ensureAppResourcesFresh(
+  opts: RunPreloaderOptions = {}
+): Promise<void> {
+  const reason: WorkspaceSyncReason = opts.reason ?? "window-mount";
+  const forceRemote = Boolean(opts.forceRemote);
+
+  if (localSyncInFlight) {
+    if (!forceRemote) return localSyncInFlight;
+    await localSyncInFlight.catch(() => undefined);
+  }
+
+  localSyncInFlight = (async () => {
+    let leaseHeld = false;
+    try {
+      await preloadAllCachedResources();
+
+      const token = await hasRealSessionToken();
+      const tasks: SyncTask[] = [];
+
+      // 1. Auth & Settings
+      const needsAuth =
+        (Boolean(token) && (forceRemote || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AUTH_ME))) ||
+        (isTauri() && (forceRemote || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.SETTINGS_AUTOSTART)));
+
+      if (needsAuth) {
+        tasks.push({
+          id: "auth",
+          label: "Tài khoản & Cài đặt",
+          run: async (activeToken, force) => {
+            const subTasks: Promise<unknown>[] = [];
+
+            if (activeToken) {
+              const decoded = decodeUser(activeToken);
+              if (decoded) {
+                const cachedMe = getCachedResourceSync<UserDto>(RESOURCE_CACHE_KEYS.AUTH_ME);
+                const current = store.getState().auth.user;
+                if (!current || current.email === "local@device") {
+                  store.dispatch(
+                    setUser(
+                      cachedMe?.data && cachedMe.data.email === decoded.email
+                        ? {
+                            ...decoded,
+                            username: cachedMe.data.username || decoded.username,
+                            fullName: cachedMe.data.fullName ?? cachedMe.data.full_name,
+                            createdAt: cachedMe.data.createdAt ?? cachedMe.data.createdDate,
+                            active: cachedMe.data.active,
+                          }
+                        : decoded
+                    )
+                  );
+                }
+              }
+
+              if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AUTH_ME)) {
+                subTasks.push(
+                  withTimeout(
+                    store
+                      .dispatch(
+                        authApi.endpoints.getMe.initiate(undefined, {
+                          forceRefetch: true,
+                        })
+                      )
+                      .unwrap()
+                      .catch(() => null),
+                    STEP_TIMEOUT_MS,
+                    null
+                  )
+                );
+              }
+            }
+
+            if (
+              isTauri() &&
+              (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.SETTINGS_AUTOSTART))
+            ) {
+              subTasks.push(
+                isAutostartEnabled()
+                  .then((enabled) =>
+                    setCachedResource(
+                      RESOURCE_CACHE_KEYS.SETTINGS_AUTOSTART,
+                      enabled,
+                      RESOURCE_CACHE_TTLS.SETTINGS_AUTOSTART
+                    )
+                  )
+                  .catch(() => undefined)
+              );
+            }
+
+            await Promise.allSettled(subTasks);
+          },
+        });
+      }
+
+      // 2. Docs
+      const needsDocs =
+        forceRemote || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.DOCS_LAST_SYNC);
+
+      if (needsDocs) {
+        tasks.push({
+          id: "docs",
+          label: "Tài liệu",
+          run: async (activeToken, force) => {
+            await withTimeout(
+              store
+                .dispatch(
+                  docsApi.endpoints.listDocs.initiate(
+                    { page: 0, size: 20 },
+                    { forceRefetch: force || reason === "window-shown" || reason === "app-tick" }
+                  )
+                )
+                .catch(() => null),
+              STEP_TIMEOUT_MS,
+              null
+            );
+
+            if (activeToken && isTauri()) {
+              try {
+                const pullRes = await withTimeout(
+                  store
+                    .dispatch(
+                      docsApi.endpoints.syncPullRemote.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                    .unwrap(),
+                  STEP_TIMEOUT_MS,
+                  null
+                );
+                if (pullRes?.items && Array.isArray(pullRes.items) && pullRes.items.length > 0) {
+                  for (const doc of pullRes.items) {
+                    await cacheDoc(doc);
+                  }
+                  await deduplicateLocalDocs();
+                  store.dispatch(docsApi.util.invalidateTags(["Doc"]));
+                }
+              } catch {
+                // non-fatal offline sync
+              }
+            }
+
+            await setCachedResource(
+              RESOURCE_CACHE_KEYS.DOCS_LAST_SYNC,
+              Date.now(),
+              RESOURCE_CACHE_TTLS.DOCS_LAST_SYNC
+            );
+          },
+        });
+      }
+
+      // 3. Canvas
+      const needsCanvas =
+        forceRemote || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.CANVAS_LAST_SYNC);
+
+      if (needsCanvas) {
+        tasks.push({
+          id: "canvas",
+          label: "Canvas & Hình thu nhỏ",
+          run: async (_activeToken, force) => {
+            await withTimeout(
+              store
+                .dispatch(
+                  canvasApi.endpoints.listCanvas.initiate(
+                    { page: 0, size: 20 },
+                    { forceRefetch: force || reason === "window-shown" || reason === "app-tick" }
+                  )
+                )
+                .catch(() => null),
+              STEP_TIMEOUT_MS,
+              null
+            );
+
+            await setCachedResource(
+              RESOURCE_CACHE_KEYS.CANVAS_LAST_SYNC,
+              Date.now(),
+              RESOURCE_CACHE_TTLS.CANVAS_LAST_SYNC
+            );
+          },
+        });
+      }
+
+      // 4. Git & Source Control
+      const needsGit =
+        Boolean(token) &&
+        (forceRemote ||
+          !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_USER) ||
+          !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_WORKSPACE_STATUS));
+
+      if (needsGit) {
+        tasks.push({
+          id: "git",
+          label: "Git & Source Control",
+          run: async (_activeToken, force) => {
+            try {
+              const ghUser = await withTimeout(
+                store
+                  .dispatch(
+                    githubApi.endpoints.getGithubUser.initiate(undefined, {
+                      forceRefetch:
+                        force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_USER),
+                    })
+                  )
+                  .unwrap()
+                  .catch(() => null),
+                STEP_TIMEOUT_MS,
+                null
+              );
+
+              if (ghUser?.connected) {
+                const gitSubTasks: Promise<unknown>[] = [];
+                if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_REPOS)) {
+                  gitSubTasks.push(
+                    store.dispatch(
+                      githubApi.endpoints.listGithubRepos.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                  );
+                }
+                if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_WORKSPACE_STATUS)) {
+                  gitSubTasks.push(
+                    store.dispatch(
+                      githubApi.endpoints.getWorkspaceStatus.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                  );
+                }
+                if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_WORKSPACE_MANIFEST)) {
+                  gitSubTasks.push(
+                    store.dispatch(
+                      githubApi.endpoints.getWorkspaceManifest.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                  );
+                }
+                if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_DIFF)) {
+                  gitSubTasks.push(
+                    store.dispatch(
+                      githubApi.endpoints.getGitDiff.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                  );
+                }
+                if (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.GITHUB_CONFLICTS)) {
+                  gitSubTasks.push(
+                    store.dispatch(
+                      githubApi.endpoints.getConflicts.initiate(undefined, {
+                        forceRefetch: true,
+                      })
+                    )
+                  );
+                }
+
+                if (gitSubTasks.length > 0) {
+                  await withTimeout<unknown>(
+                    Promise.allSettled(gitSubTasks),
+                    STEP_TIMEOUT_MS,
+                    null
+                  );
+                }
+              }
+            } catch {
+              // non-fatal
+            }
+          },
+        });
+      }
+
+      // 5. AI Agent Metadata — always preloaded in background across app lifecycle (TTL-gated SWR)
+      const needsAgent =
+        forceRemote ||
+        !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_BACKEND_META) ||
+        !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_STATUS) ||
+        !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_USAGE);
+
+      if (needsAgent) {
+        tasks.push({
+          id: "agent",
+          label: "AI Agent & Mô hình",
+          run: async (_activeToken, force) => {
+            try {
+              await useAgentStore.getState().hydrate();
+              const reachable = await withTimeout(
+                useAgentStore
+                  .getState()
+                  .refreshBackendMeta({ force })
+                  .catch(() => false),
+                STEP_TIMEOUT_MS,
+                false
+              );
+              if (
+                reachable &&
+                (force || !isCachedResourceFresh(RESOURCE_CACHE_KEYS.AGENT_USAGE))
+              ) {
+                await withTimeout(
+                  useAgentStore
+                    .getState()
+                    .refreshAgentUsage({ force })
+                    .catch(() => undefined),
+                  STEP_TIMEOUT_MS,
+                  undefined
+                );
+              }
+            } catch {
+              // non-fatal when agent daemon is offline
+            }
+          },
+        });
+      }
+
+      // All domains are fresh in SQLite — 0ms no-op, no lease needed
+      if (tasks.length === 0) {
+        return;
+      }
+
+      // Single-writer lease across all windows (Notion / Tauri v2 pattern)
+      leaseHeld = await tryAcquireSyncLease(forceRemote);
+      if (!leaseHeld) {
+        return;
+      }
+
+      const ownerWindow = getCurrentWindowLabel();
+      const prevCompletedAt = store.getState().app.preload.lastCompletedAt;
+
+      await broadcastProgress({
+        active: true,
+        total: tasks.length,
+        completed: 0,
+        currentLabel: tasks[0].label,
+        lastCompletedAt: prevCompletedAt,
+        ownerWindow,
+      });
+
+      try {
+        for (let i = 0; i < tasks.length; i += 1) {
+          const task = tasks[i];
+          if (i > 0) {
+            await broadcastProgress({
+              active: true,
+              total: tasks.length,
+              completed: i,
+              currentLabel: task.label,
+              lastCompletedAt: prevCompletedAt,
+              ownerWindow,
+            });
+          }
+          await task.run(token, forceRemote);
+        }
+      } finally {
+        await broadcastProgress(
+          {
+            active: false,
+            total: tasks.length,
+            completed: tasks.length,
+            currentLabel: "",
+            lastCompletedAt: Date.now(),
+            ownerWindow,
+          },
+          true
+        );
+      }
+    } finally {
+      if (leaseHeld) {
+        await releaseSyncLease();
+      }
+      localSyncInFlight = null;
+    }
+  })();
+
+  return localSyncInFlight;
+}
+
+export async function ensureWorkspaceFresh(
+  opts: RunPreloaderOptions = {}
+): Promise<void> {
+  return ensureAppResourcesFresh(opts);
 }
 
 export async function runWorkspacePreloader(
   opts: RunPreloaderOptions = {}
 ): Promise<void> {
-  if (preloadInFlight) {
-    if (!opts.forceRemote) return preloadInFlight;
-    await preloadInFlight.catch(() => undefined);
-  }
-  if (initialPreloadDone && !opts.forceRemote) {
-    return;
-  }
-
-  const forceRemote = Boolean(opts.forceRemote);
-
-  preloadInFlight = (async () => {
-    store.dispatch(
-      startPreload({
-        total: PRELOAD_TOTAL_STEPS,
-        currentLabel: "Tài khoản & Cài đặt",
-      })
-    );
-
-    try {
-      // ── Step 1: Auth & Settings ─────────────────────────────────────────────
-      const token = await hasRealSessionToken();
-      const step1Tasks: Promise<unknown>[] = [];
-
-      if (token) {
-        const decoded = decodeUser(token);
-        if (decoded) {
-          const cachedMe = getCachedResourceSync<UserDto>(RESOURCE_CACHE_KEYS.AUTH_ME);
-          const current = store.getState().auth.user;
-          if (!current || current.email === "local@device") {
-            store.dispatch(
-              setUser(
-                cachedMe?.data && cachedMe.data.email === decoded.email
-                  ? {
-                      ...decoded,
-                      username: cachedMe.data.username || decoded.username,
-                      fullName: cachedMe.data.fullName ?? cachedMe.data.full_name,
-                      createdAt: cachedMe.data.createdAt ?? cachedMe.data.createdDate,
-                      active: cachedMe.data.active,
-                    }
-                  : decoded
-              )
-            );
-          }
-        }
-        step1Tasks.push(
-          withTimeout(
-            store
-              .dispatch(
-                authApi.endpoints.getMe.initiate(undefined, {
-                  forceRefetch: forceRemote,
-                })
-              )
-              .unwrap()
-              .catch(() => null),
-            STEP_TIMEOUT_MS,
-            null
-          )
-        );
-      }
-
-      if (isTauri()) {
-        step1Tasks.push(
-          isAutostartEnabled()
-            .then((enabled) =>
-              setCachedResource(
-                RESOURCE_CACHE_KEYS.SETTINGS_AUTOSTART,
-                enabled,
-                RESOURCE_CACHE_TTLS.SETTINGS_AUTOSTART
-              )
-            )
-            .catch(() => undefined)
-        );
-      }
-
-      await Promise.allSettled(step1Tasks);
-
-      // ── Step 2: Docs ────────────────────────────────────────────────────────
-      store.dispatch(
-        advancePreload({ completed: 1, currentLabel: "Tài liệu" })
-      );
-
-      await Promise.allSettled([
-        withTimeout(
-          store
-            .dispatch(
-              docsApi.endpoints.listDocs.initiate(
-                { page: 0, size: 20 },
-                { forceRefetch: forceRemote }
-              )
-            )
-            .catch(() => null),
-          STEP_TIMEOUT_MS,
-          null
-        ),
-      ]);
-
-      if (token && isTauri()) {
-        try {
-          const pullRes = await withTimeout(
-            store
-              .dispatch(
-                docsApi.endpoints.syncPullRemote.initiate(undefined, {
-                  forceRefetch: true,
-                })
-              )
-              .unwrap(),
-            STEP_TIMEOUT_MS,
-            null
-          );
-          if (pullRes?.items && Array.isArray(pullRes.items) && pullRes.items.length > 0) {
-            for (const doc of pullRes.items) {
-              await cacheDoc(doc);
-            }
-            await deduplicateLocalDocs();
-            store.dispatch(docsApi.util.invalidateTags(["Doc"]));
-          }
-        } catch {
-          // non-fatal offline sync
-        }
-      }
-
-      // ── Step 3: Canvas & Thumbnails ─────────────────────────────────────────
-      store.dispatch(
-        advancePreload({ completed: 2, currentLabel: "Canvas & Hình thu nhỏ" })
-      );
-
-      await withTimeout(
-        store
-          .dispatch(
-            canvasApi.endpoints.listCanvas.initiate(
-              { page: 0, size: 20 },
-              { forceRefetch: forceRemote }
-            )
-          )
-          .catch(() => null),
-        STEP_TIMEOUT_MS,
-        null
-      );
-
-      // ── Step 4: Git & Source Control ────────────────────────────────────────
-      store.dispatch(
-        advancePreload({ completed: 3, currentLabel: "Git & Source Control" })
-      );
-
-      if (token) {
-        try {
-          const ghUser = await withTimeout(
-            store
-              .dispatch(
-                githubApi.endpoints.getGithubUser.initiate(undefined, {
-                  forceRefetch: forceRemote,
-                })
-              )
-              .unwrap()
-              .catch(() => null),
-            STEP_TIMEOUT_MS,
-            null
-          );
-
-          if (ghUser?.connected) {
-            await withTimeout<unknown>(
-              Promise.allSettled([
-                store.dispatch(
-                  githubApi.endpoints.listGithubRepos.initiate(undefined, {
-                    forceRefetch: forceRemote,
-                  })
-                ),
-                store.dispatch(
-                  githubApi.endpoints.getWorkspaceStatus.initiate(undefined, {
-                    forceRefetch: forceRemote,
-                  })
-                ),
-                store.dispatch(
-                  githubApi.endpoints.getWorkspaceManifest.initiate(undefined, {
-                    forceRefetch: forceRemote,
-                  })
-                ),
-                store.dispatch(
-                  githubApi.endpoints.getGitDiff.initiate(undefined, {
-                    forceRefetch: forceRemote,
-                  })
-                ),
-                store.dispatch(
-                  githubApi.endpoints.getConflicts.initiate(undefined, {
-                    forceRefetch: forceRemote,
-                  })
-                ),
-              ]),
-              STEP_TIMEOUT_MS,
-              null
-            );
-          }
-        } catch {
-          // non-fatal
-        }
-      }
-
-      // ── Step 5: AI Agent Metadata ───────────────────────────────────────────
-      store.dispatch(
-        advancePreload({ completed: 4, currentLabel: "AI Agent & Mô hình" })
-      );
-
-      try {
-        await useAgentStore.getState().hydrate();
-        const reachable = await withTimeout(
-          useAgentStore
-            .getState()
-            .refreshBackendMeta({ force: forceRemote })
-            .catch(() => false),
-          STEP_TIMEOUT_MS,
-          false
-        );
-        if (reachable) {
-          await withTimeout(
-            useAgentStore.getState().refreshAgentUsage().catch(() => undefined),
-            STEP_TIMEOUT_MS,
-            undefined
-          );
-        }
-      } catch {
-        // non-fatal when agent daemon is offline
-      }
-
-      // ── Step 6: Warm Lazy UI Feature Chunks ─────────────────────────────────
-      store.dispatch(
-        advancePreload({ completed: 5, currentLabel: "Giao diện chức năng" })
-      );
-
-      await Promise.allSettled([
-        import("@/presentation/features/docs/pages/DocsPage"),
-        import("@/presentation/features/canvas/pages/CanvasListPage"),
-        import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"),
-        preloadAgentPanel(),
-      ]);
-
-      await Promise.allSettled([
-        import("@/presentation/features/docs/pages/DocEditorPage"),
-        import("@/presentation/features/canvas/pages/CanvasEditorPage"),
-        preloadWorkflowPanel(),
-        preloadAgentSecondaryTabs(),
-      ]);
-
-      initialPreloadDone = true;
-    } finally {
-      store.dispatch(finishPreload());
-      preloadInFlight = null;
-    }
-  })();
-
-  return preloadInFlight;
+  return ensureAppResourcesFresh(opts);
 }

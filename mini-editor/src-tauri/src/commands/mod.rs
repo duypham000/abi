@@ -8,4 +8,5 @@ pub mod tray_commands;
 pub mod window_commands;
 pub mod translate_commands;
 pub mod permission_commands;
+pub mod sync_commands;
 
