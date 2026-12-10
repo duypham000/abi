@@ -21,6 +21,8 @@ import {
 import { computeDocRemoteHashSync } from "@/core/utils/contentHash";
 import { clearTombstones } from "./tombstoneService";
 import { getAccessToken } from "./authBridge";
+import { syncFoldersWithServer } from "./folderService";
+import { syncNodesWithServer } from "./nodeCacheService";
 import { getGoApiBaseUrl } from "@/infrastructure/api/apiConfig";
 
 const MAX_RETRIES = 5;
@@ -97,6 +99,7 @@ async function syncDocItem(item: OutboxItem): Promise<void> {
     title: effectiveTitle,
     slug: slugVal,
     content: effectiveContent,
+    metadata: localDoc?.metadata ?? rawPayload.metadata ?? "",
     status: statusVal,
   };
   const sentRemoteHash = computeDocRemoteHashSync({
@@ -199,6 +202,8 @@ export async function replayOutbox(): Promise<SyncResult> {
   console.info(
     `[SyncEngine] Outbox replay complete — synced=${synced}, failed=${failed}, skipped=${skipped}`
   );
+  await syncFoldersWithServer().catch(() => {});
+  await syncNodesWithServer().catch(() => {});
   return { synced, failed, skipped };
 }
 

@@ -34,14 +34,43 @@ type CanvasService interface {
 	GetSnapshotBinary(ctx context.Context, id string) ([]byte, error)
 	SaveSnapshotBinary(ctx context.Context, id string, updateBlob []byte, stateVectorB64 string) error
 	GetStateVectorBinary(ctx context.Context, id string) ([]byte, error)
+	SetNodeService(ns NodeService)
 }
 
 type canvasServiceImpl struct {
-	canvasRepo repository.CanvasRepository
+	canvasRepo  repository.CanvasRepository
+	nodeService NodeService
 }
 
 func NewCanvasService(canvasRepo repository.CanvasRepository) CanvasService {
 	return &canvasServiceImpl{canvasRepo: canvasRepo}
+}
+
+func (s *canvasServiceImpl) SetNodeService(ns NodeService) {
+	s.nodeService = ns
+}
+
+func (s *canvasServiceImpl) mirrorCanvasToNode(ctx context.Context, c *domain.Canvas) {
+	if s.nodeService == nil || c == nil {
+		return
+	}
+	status := "DRAFT"
+	if c.Status == 1 {
+		status = "PUBLISHED"
+	}
+	_ = s.nodeService.UpsertFromLegacy(ctx, domain.Node{
+		ID:        c.ID,
+		OwnerID:   c.OwnerID,
+		ParentID:  extractFolderIDFromMetadata(c.Metadata),
+		Kind:      "canvas",
+		Title:     c.Title,
+		Slug:      c.Slug,
+		Status:    status,
+		Metadata:  c.Metadata,
+		Content:   c.Scene,
+		CreatedAt: c.CreatedAt,
+		UpdatedAt: c.UpdatedAt,
+	})
 }
 
 func (s *canvasServiceImpl) CreateCanvas(ctx context.Context, ownerID string, req dto.CreateCanvasRequest) (*dto.CanvasDto, error) {
@@ -74,6 +103,7 @@ func (s *canvasServiceImpl) CreateCanvas(ctx context.Context, ownerID string, re
 	if err := s.canvasRepo.CreateCanvas(ctx, canvas); err != nil {
 		return nil, err
 	}
+	s.mirrorCanvasToNode(ctx, canvas)
 
 	result := dto.ToCanvasDto(canvas)
 	return &result, nil
@@ -125,6 +155,7 @@ func (s *canvasServiceImpl) UpdateCanvas(ctx context.Context, id, _ string, req 
 	if err := s.canvasRepo.UpdateCanvasFields(ctx, canvas.ID, fields); err != nil {
 		return nil, err
 	}
+	s.mirrorCanvasToNode(ctx, canvas)
 
 	result := dto.ToCanvasDto(canvas)
 	return &result, nil

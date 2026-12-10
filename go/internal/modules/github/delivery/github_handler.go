@@ -455,3 +455,13 @@ func (h *GithubHandler) SyncWorkspace(c *gin.Context) {
 	}
 	response.OK(c, "Workspace synced to database successfully", nil)
 }
+
+func (h *GithubHandler) ExportNodesToWorkspace(c *gin.Context) {
+	userID := h.getUserID(c)
+	written, err := h.githubService.ExportNodesToWorkspace(c.Request.Context(), userID)
+	if err != nil {
+		response.InternalServerError(c, "Failed to export nodes to workspace", err)
+		return
+	}
+	response.OK(c, "Nodes exported to workspace successfully", gin.H{"written": written})
+}

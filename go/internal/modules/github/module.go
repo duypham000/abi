@@ -45,6 +45,11 @@ func (m *Module) WireDocsService(ds service.DocsService) {
 	m.GithubService.SetDocsService(ds)
 }
 
+// WireNodeService injects the unified node service into the github module.
+func (m *Module) WireNodeService(ns service.NodeService) {
+	m.GithubService.SetNodeService(ns)
+}
+
 func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JWTManager) {
 	ghGroup := router.Group("/github")
 	ghGroup.Use(security.AuthMiddleware(jwtManager))
@@ -71,7 +76,8 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 		ghGroup.GET("/workspace/manifest", m.GithubHandler.GetManifest)
 		ghGroup.POST("/workspace/manifest/rebuild", m.GithubHandler.RebuildManifest)
 		ghGroup.GET("/workspace/status", m.GithubHandler.GetWorkspaceStatus)
-		ghGroup.POST("/workspace/sync", m.GithubHandler.SyncWorkspace) // NEW: sync disk → DB
+		ghGroup.POST("/workspace/sync", m.GithubHandler.SyncWorkspace) // sync disk → DB
+		ghGroup.POST("/workspace/export-nodes", m.GithubHandler.ExportNodesToWorkspace) // export DB nodes → nodes/*.json
 
 		// Git Operations
 		ghGroup.POST("/repo/init", m.GithubHandler.InitRepo)

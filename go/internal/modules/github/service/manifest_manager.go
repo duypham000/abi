@@ -28,12 +28,23 @@ func (mm *ManifestManager) getManifestPath(repoPath string) string {
 	return filepath.Join(repoPath, ManifestDirName, ManifestFileName)
 }
 
+func (mm *ManifestManager) getIndexPath(repoPath string) string {
+	return filepath.Join(repoPath, ManifestDirName, IndexFileName)
+}
+
+func (mm *ManifestManager) getTreeDocPath(repoPath string) string {
+	return filepath.Join(repoPath, ManifestDirName, TreeDocFileName)
+}
+
 func (mm *ManifestManager) ReadManifest(repoPath string) (*domain.WorkspaceManifest, error) {
 	mm.mu.RLock()
 	defer mm.mu.RUnlock()
 
-	p := mm.getManifestPath(repoPath)
-	data, err := os.ReadFile(p)
+	// Prefer v2 .tomo/index.json, fallback to legacy .tomo/manifest.json
+	data, err := os.ReadFile(mm.getIndexPath(repoPath))
+	if err != nil {
+		data, err = os.ReadFile(mm.getManifestPath(repoPath))
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return mm.rebuildManifestNoLock(repoPath)
@@ -64,25 +75,39 @@ func (mm *ManifestManager) writeManifestNoLock(repoPath string, m *domain.Worksp
 		return err
 	}
 
+	m.Version = "2.0"
 	m.UpdatedAt = time.Now()
-	docsCount := 0
-	canvasCount := 0
-	for _, item := range m.Items {
-		if item.Type == "doc" {
-			docsCount++
-		} else if item.Type == "canvas" {
-			canvasCount++
+	counts := make(map[string]int)
+	for i := range m.Items {
+		k := m.Items[i].Kind
+		if k == "" {
+			k = m.Items[i].Type
+		}
+		if k == "" {
+			k = "doc"
+		}
+		m.Items[i].Kind = k
+		m.Items[i].Type = k
+		if m.Items[i].DeletedAt == nil {
+			counts[k]++
 		}
 	}
-	m.TotalDocs = docsCount
-	m.TotalCanvases = canvasCount
+	m.CountsByKind = counts
+	m.TotalDocs = counts["doc"]
+	m.TotalCanvases = counts["canvas"]
 
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(mm.getManifestPath(repoPath), data, 0644)
+	if err := os.WriteFile(mm.getIndexPath(repoPath), data, 0644); err != nil {
+		return err
+	}
+	// Keep legacy manifest.json and human-readable TREE.md in sync
+	_ = os.WriteFile(mm.getManifestPath(repoPath), data, 0644)
+	_ = os.WriteFile(mm.getTreeDocPath(repoPath), []byte(RenderTreeMarkdown(m.Items)), 0644)
+	return nil
 }
 
 func (mm *ManifestManager) UpdateItem(repoPath string, item domain.ManifestItem) error {
@@ -193,12 +218,67 @@ func (mm *ManifestManager) RebuildManifest(repoPath string) (*domain.WorkspaceMa
 
 func (mm *ManifestManager) rebuildManifestNoLock(repoPath string) (*domain.WorkspaceManifest, error) {
 	manifest := &domain.WorkspaceManifest{
-		Version:   "1.0",
+		Version:   "2.0",
 		UpdatedAt: time.Now(),
 		Items:     []domain.ManifestItem{},
 	}
+	seenIDs := make(map[string]struct{})
 
-	scanDir := func(subDir, itemType string) {
+	// 1. Scan unified nodes/*.json (supports folder, doc, canvas, and any future kind)
+	nodesDir := filepath.Join(repoPath, NodesDirName)
+	if entries, err := os.ReadDir(nodesDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			filePath := filepath.Join(nodesDir, e.Name())
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			relPath := filepath.ToSlash(filepath.Join(NodesDirName, e.Name()))
+			fallbackID := strings.TrimSuffix(e.Name(), ".json")
+			data, err := os.ReadFile(filePath)
+			if err != nil {
+				continue
+			}
+			nodeFile, err := DecodeNodeFromGitJSON(data, fallbackID)
+			if err != nil {
+				continue
+			}
+			var deletedAt *time.Time
+			if nodeFile.DeletedAt != nil && strings.TrimSpace(*nodeFile.DeletedAt) != "" {
+				if t, parseErr := time.Parse(time.RFC3339Nano, *nodeFile.DeletedAt); parseErr == nil {
+					deletedAt = &t
+				} else if t, parseErr := time.Parse(time.RFC3339, *nodeFile.DeletedAt); parseErr == nil {
+					deletedAt = &t
+				}
+			}
+			updatedAt := info.ModTime()
+			if t, parseErr := time.Parse(time.RFC3339Nano, nodeFile.UpdatedAt); parseErr == nil {
+				updatedAt = t
+			} else if t, parseErr := time.Parse(time.RFC3339, nodeFile.UpdatedAt); parseErr == nil {
+				updatedAt = t
+			}
+			seenIDs[nodeFile.ID] = struct{}{}
+			manifest.Items = append(manifest.Items, domain.ManifestItem{
+				ID:          nodeFile.ID,
+				Type:        nodeFile.Kind,
+				Kind:        nodeFile.Kind,
+				ParentID:    nodeFile.ParentID,
+				Path:        relPath,
+				Title:       nodeFile.Title,
+				Slug:        nodeFile.Slug,
+				ContentHash: nodeFile.ContentHash,
+				Size:        info.Size(),
+				DeletedAt:   deletedAt,
+				UpdatedAt:   updatedAt,
+			})
+		}
+	}
+
+	// 2. Fallback scan for legacy docs/*.json and canvases/*.json
+	scanLegacyDir := func(subDir, itemType string) {
 		fullSub := filepath.Join(repoPath, subDir)
 		entries, err := os.ReadDir(fullSub)
 		if err != nil {
@@ -214,42 +294,31 @@ func (mm *ManifestManager) rebuildManifestNoLock(repoPath string) (*domain.Works
 				continue
 			}
 			relPath := filepath.ToSlash(filepath.Join(subDir, e.Name()))
-
-			id := strings.TrimSuffix(e.Name(), ".json")
-			title := id
-			slug := id
-
-			// Attempt quick JSON parse for title/id
-			if data, err := os.ReadFile(filePath); err == nil {
-				var docMeta struct {
-					ID    interface{} `json:"id"`
-					Title string      `json:"title"`
-					Slug  string      `json:"slug"`
-				}
-				if json.Unmarshal(data, &docMeta) == nil {
-					if docMeta.Title != "" {
-						title = docMeta.Title
-					}
-					if docMeta.Slug != "" {
-						slug = docMeta.Slug
-					}
-				}
+			data, err := os.ReadFile(filePath)
+			if err != nil {
+				continue
 			}
-
+			nodeFile := DecodeLegacyFileToNode(relPath, data, info.ModTime())
+			if _, exists := seenIDs[nodeFile.ID]; exists {
+				continue
+			}
+			seenIDs[nodeFile.ID] = struct{}{}
 			manifest.Items = append(manifest.Items, domain.ManifestItem{
-				ID:        id,
+				ID:        nodeFile.ID,
 				Type:      itemType,
+				Kind:      itemType,
+				ParentID:  nodeFile.ParentID,
 				Path:      relPath,
-				Title:     title,
-				Slug:      slug,
+				Title:     nodeFile.Title,
+				Slug:      nodeFile.Slug,
 				Size:      info.Size(),
 				UpdatedAt: info.ModTime(),
 			})
 		}
 	}
 
-	scanDir("docs", "doc")
-	scanDir("canvases", "canvas")
+	scanLegacyDir("docs", "doc")
+	scanLegacyDir("canvases", "canvas")
 
 	_ = mm.writeManifestNoLock(repoPath, manifest)
 	return manifest, nil

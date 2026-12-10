@@ -60,6 +60,7 @@ func main() {
 
 	// Wire DocsService into GithubModule (post-construction to avoid circular deps)
 	githubModule.WireDocsService(docsModule.DocsService)
+	githubModule.WireNodeService(docsModule.NodeService)
 
 	// Initialize MCP Server module
 	mcpModule := mcp.InitModule(db, docsModule.DocsService, docsModule.CanvasService, docsModule.YjsService)

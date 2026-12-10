@@ -14,44 +14,66 @@ import (
 type Module struct {
 	DocRepo       repository.DocRepository
 	CanvasRepo    repository.CanvasRepository
+	FolderRepo    repository.FolderRepository
+	NodeRepo      repository.NodeRepository
 	RevRepo       repository.RevisionRepository
 	YjsRepo       repository.YjsRepository
 	DocsService   service.DocsService
 	CanvasService service.CanvasService
+	FolderService service.FolderService
+	NodeService   service.NodeService
 	YjsService    service.YjsService
 	DocsHandler   *delivery.DocsHandler
 	CanvasHandler *delivery.CanvasHandler
+	FolderHandler *delivery.FolderHandler
+	NodeHandler   *delivery.NodeHandler
 	YjsHandler    *delivery.YjsHandler
 }
 
 func InitModule(db *gorm.DB, yjsSecret string, wsURL ...string) *Module {
 	// Auto migrate entities
-	_ = db.AutoMigrate(&domain.Doc{}, &domain.Canvas{}, &domain.DocRevision{}, &domain.YjsUpdate{})
+	_ = db.AutoMigrate(&domain.Doc{}, &domain.Canvas{}, &domain.Folder{}, &domain.Node{}, &domain.DocRevision{}, &domain.YjsUpdate{})
+	_ = service.MigrateLegacyToNodes(db)
 
 	docRepo := repository.NewDocRepository(db)
 	canvasRepo := repository.NewCanvasRepository(db)
+	folderRepo := repository.NewFolderRepository(db)
+	nodeRepo := repository.NewNodeRepository(db)
 	revRepo := repository.NewRevisionRepository(db)
 	yjsRepo := repository.NewYjsRepository(db)
 
+	nodeService := service.NewNodeService(nodeRepo)
 	docsService := service.NewDocsService(docRepo, revRepo)
+	docsService.SetNodeService(nodeService)
 	canvasService := service.NewCanvasService(canvasRepo)
+	canvasService.SetNodeService(nodeService)
+	folderService := service.NewFolderService(folderRepo)
+	folderService.SetNodeService(nodeService)
 	yjsService := service.NewYjsService(docRepo, yjsRepo, revRepo, yjsSecret, wsURL...)
 	yjsService.SetCanvasRepo(canvasRepo)
 
 	docsHandler := delivery.NewDocsHandler(docsService)
 	canvasHandler := delivery.NewCanvasHandler(canvasService)
+	folderHandler := delivery.NewFolderHandler(folderService)
+	nodeHandler := delivery.NewNodeHandler(nodeService)
 	yjsHandler := delivery.NewYjsHandler(yjsService)
 
 	return &Module{
 		DocRepo:       docRepo,
 		CanvasRepo:    canvasRepo,
+		FolderRepo:    folderRepo,
+		NodeRepo:      nodeRepo,
 		RevRepo:       revRepo,
 		YjsRepo:       yjsRepo,
 		DocsService:   docsService,
 		CanvasService: canvasService,
+		FolderService: folderService,
+		NodeService:   nodeService,
 		YjsService:    yjsService,
 		DocsHandler:   docsHandler,
 		CanvasHandler: canvasHandler,
+		FolderHandler: folderHandler,
+		NodeHandler:   nodeHandler,
 		YjsHandler:    yjsHandler,
 	}
 }
@@ -98,6 +120,30 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup, jwtManager *security.JW
 		canvasGroup.GET("/:id", m.CanvasHandler.GetCanvasByID)
 		canvasGroup.PUT("/:id", m.CanvasHandler.UpdateCanvas)
 		canvasGroup.DELETE("/:id", m.CanvasHandler.DeleteCanvas)
+	}
+
+	// Unified Nodes endpoints
+	nodesGroup := router.Group("/nodes")
+	nodesGroup.Use(security.AuthMiddleware(jwtManager))
+	{
+		nodesGroup.GET("", m.NodeHandler.ListNodes)
+		nodesGroup.GET("/tree", m.NodeHandler.GetNodeTree)
+		nodesGroup.POST("", m.NodeHandler.CreateNode)
+		nodesGroup.POST("/sync", m.NodeHandler.SyncNodes)
+		nodesGroup.POST("/batch/move", m.NodeHandler.BatchMoveNodes)
+		nodesGroup.POST("/batch/delete", m.NodeHandler.BatchDeleteNodes)
+		nodesGroup.GET("/:id", m.NodeHandler.GetNodeByID)
+		nodesGroup.PUT("/:id", m.NodeHandler.UpdateNode)
+		nodesGroup.DELETE("/:id", m.NodeHandler.DeleteNode)
+	}
+
+	// Folders endpoints
+	foldersGroup := router.Group("/folders")
+	foldersGroup.Use(security.AuthMiddleware(jwtManager))
+	{
+		foldersGroup.GET("", m.FolderHandler.ListFolders)
+		foldersGroup.POST("/sync", m.FolderHandler.SyncFolders)
+		foldersGroup.DELETE("/:id", m.FolderHandler.DeleteFolderForever)
 	}
 
 	// Yjs Real-time Collaboration & Storage endpoints

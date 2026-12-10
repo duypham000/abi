@@ -550,6 +550,26 @@ export const githubApi = baseApi.injectEndpoints({
       },
       invalidatesTags: ["Doc", "GitStatus"],
     }),
+
+    exportNodesToGit: builder.mutation<{ written: number }, void>({
+      query: () => ({
+        url: "/github/workspace/export-nodes",
+        method: "POST",
+      }),
+      async onQueryStarted(_arg, { queryFulfilled }) {
+        try {
+          await queryFulfilled;
+          invalidateRevalidateCooldown(
+            RESOURCE_CACHE_KEYS.GITHUB_WORKSPACE_STATUS,
+            RESOURCE_CACHE_KEYS.GITHUB_WORKSPACE_MANIFEST,
+            RESOURCE_CACHE_KEYS.GITHUB_DIFF
+          );
+        } catch {
+          // ignore
+        }
+      },
+      invalidatesTags: ["GitStatus"],
+    }),
   }),
 });
 
@@ -583,4 +603,5 @@ export const {
   useGetWorkspaceStatusQuery,
   useLazyGetWorkspaceStatusQuery,
   useSyncWorkspaceMutation,
+  useExportNodesToGitMutation,
 } = githubApi;

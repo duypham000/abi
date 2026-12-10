@@ -1,6 +1,8 @@
 import { useCallback } from "react";
 import { useSyncPushLocalMutation, useLazySyncPullRemoteQuery } from "@/infrastructure/api/docsApi";
 import { listDocsFromSqlite, cacheDoc } from "@/infrastructure/tauri/docCacheService";
+import { syncFoldersWithServer } from "@/infrastructure/tauri/folderService";
+import { syncNodesWithServer } from "@/infrastructure/tauri/nodeCacheService";
 import { listCanvasFromSqlite } from "@/infrastructure/tauri/canvasCacheService";
 import { listNotesFromSqlite } from "@/infrastructure/tauri/noteCacheService";
 import { computeDocHash, computeCanvasHash, computeNoteHash } from "@/core/utils/contentHash";
@@ -56,6 +58,8 @@ export function useSyncDocs() {
     );
 
     const allItems = [...docItems, ...canvasItems, ...noteItems];
+    await syncFoldersWithServer().catch(() => {});
+    await syncNodesWithServer().catch(() => {});
     if (!allItems.length) {
       return { created: 0, updated: 0, skipped: 0, conflicts: [], mapping: [] };
     }
@@ -64,6 +68,8 @@ export function useSyncDocs() {
   }, [syncPush]);
 
   const pullAllFromBackend = useCallback(async (since?: string) => {
+    await syncFoldersWithServer().catch(() => {});
+    await syncNodesWithServer().catch(() => {});
     const res = await triggerPull({ since }).unwrap();
     if (res?.items && Array.isArray(res.items)) {
       for (const item of res.items) {
