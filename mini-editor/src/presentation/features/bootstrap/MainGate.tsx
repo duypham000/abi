@@ -1,4 +1,5 @@
 import { useEffect, useState, Suspense } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { store } from "@/presentation/store";
 import { setUser, LOCAL_USER, decodeUser } from "@/presentation/store/authSlice";
 import { setOnline, syncPreloadSnapshot } from "@/presentation/store/appSlice";
@@ -8,6 +9,7 @@ import {
   hydrateFromStorage,
 } from "@/presentation/features/bootstrap/hydrate";
 import * as authBridge from "@/infrastructure/tauri/authBridge";
+import { registerShortcut } from "@/infrastructure/tauri/shortcutService";
 import {
   getAppSyncProgress,
   subscribeAppSyncProgress,
@@ -53,12 +55,16 @@ export default function MainGate() {
       // 0. Enable cross-window SQLite cache coherency immediately
       initResourceCacheSync();
 
-      // 1. Fast local SQLite hydration (settings, cached user, resource_cache L1)
-      await hydrateFromStorage();
+      // 1. Run local SQLite hydration, Rust sync progress probe, and in-memory
+      //    access token peek in parallel (zero network I/O on the critical path).
+      const [, liveProgress, peekedToken] = await Promise.all([
+        hydrateFromStorage(),
+        getAppSyncProgress(),
+        authBridge.peekAccessToken(),
+      ]);
       if (!active) return;
 
       // Hydrate canonical app-level preload progress from Rust (fallback SQLite)
-      const liveProgress = await getAppSyncProgress();
       const persistedProgress = getCachedResourceSync<AppSyncProgressSnapshot>(
         RESOURCE_CACHE_KEYS.SYNC_PROGRESS_SNAPSHOT
       )?.data;
@@ -81,7 +87,6 @@ export default function MainGate() {
       let resolvedRealUser = false;
 
       // 2. Check cached in-memory access token (Tauri) or localStorage token (Web)
-      const peekedToken = await authBridge.peekAccessToken();
       if (peekedToken && peekedToken !== "local-standalone-token") {
         const realUser = decodeUser(peekedToken);
         if (realUser) {
@@ -169,20 +174,30 @@ export default function MainGate() {
     let cancelCoord: (() => void) | undefined;
     if (isTauri()) {
       let cancelled = false;
-      import("@tauri-apps/api/core").then(({ invoke }) => {
-        if (cancelled) return;
-        const raf = requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            if (!cancelled) {
-              void invoke("coord_ready").catch(() => {});
-            }
-          })
-        );
-        cancelCoord = () => {
-          cancelled = true;
-          cancelAnimationFrame(raf);
-        };
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          if (!cancelled) {
+            void invoke("coord_ready").catch(() => {});
+          }
+        });
       });
+      cancelCoord = () => {
+        cancelled = true;
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+
+      // Idempotently ensure global shortcuts are registered on desktop in case
+      // `coord_ready` dismissed the splash window before it finished registering.
+      if (isMainWindow()) {
+        const { shortcuts } = store.getState().settings;
+        void Promise.allSettled([
+          registerShortcut(shortcuts.quickCreateDoc, "quickCreateDoc"),
+          registerShortcut(shortcuts.showMainWindow, "showMainWindow"),
+          registerShortcut(shortcuts.openSearch, "openSearch"),
+        ]);
+      }
     }
 
     // Subscribe every window to canonical App-level sync progress & ticker events
@@ -202,11 +217,28 @@ export default function MainGate() {
       void ensureAppResourcesFresh({ reason: "app-tick" });
     });
 
-    // Trigger non-blocking TTL-aware check shortly after first paint.
-    // Protected by Rust single-writer lease + SQLite TTLs (0ms no-op if already fresh).
-    const preloadTimer = window.setTimeout(() => {
-      void ensureAppResourcesFresh({ reason: "window-mount" });
-    }, 50);
+    // Trigger non-blocking TTL-aware check once the main thread is idle after
+    // first paint so it does not compete with WorkspaceShell/GoldenLayout mount.
+    // Protected by Rust single-writer lease + SQLite TTLs (0ms no-op if fresh).
+    let cancelIdlePreload: (() => void) | undefined;
+    const idleWin = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof idleWin.requestIdleCallback === "function") {
+      const handle = idleWin.requestIdleCallback(
+        () => {
+          void ensureAppResourcesFresh({ reason: "window-mount" });
+        },
+        { timeout: 1000 }
+      );
+      cancelIdlePreload = () => idleWin.cancelIdleCallback?.(handle);
+    } else {
+      const timer = window.setTimeout(() => {
+        void ensureAppResourcesFresh({ reason: "window-mount" });
+      }, 300);
+      cancelIdlePreload = () => window.clearTimeout(timer);
+    }
 
     // Revalidate stale domains whenever main window wakes up from system tray
     let unsubVisibility: (() => void) | undefined;
@@ -220,10 +252,10 @@ export default function MainGate() {
 
     return () => {
       cancelCoord?.();
+      cancelIdlePreload?.();
       unsubProgress();
       unsubAppTick();
       unsubVisibility?.();
-      window.clearTimeout(preloadTimer);
     };
   }, [bootReady]);
 

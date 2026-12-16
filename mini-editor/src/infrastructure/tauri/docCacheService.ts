@@ -67,29 +67,46 @@ async function ensureDocSchema() {
   if (!db) return;
   await db.execute(`
     CREATE TABLE IF NOT EXISTS docs (
-      local_id    TEXT    PRIMARY KEY,
-      backend_id  INTEGER,
-      title       TEXT    NOT NULL DEFAULT 'Untitled',
-      content     TEXT,
-      metadata    TEXT,
-      plain_text  TEXT,
-      status      INTEGER NOT NULL DEFAULT 0,
-      last_synced TEXT,
-      updated_at  TEXT    NOT NULL,
-      is_dirty    INTEGER NOT NULL DEFAULT 0,
-      yjs_state   TEXT,
-      series_id   INTEGER,
-      synced_hash TEXT,
+      local_id        TEXT    PRIMARY KEY,
+      backend_id      INTEGER,
+      backend_uuid    TEXT,
+      slug            TEXT,
+      title           TEXT    NOT NULL DEFAULT 'Untitled',
+      content         TEXT,
+      metadata        TEXT,
+      plain_text      TEXT,
+      status          INTEGER NOT NULL DEFAULT 0,
+      last_synced     TEXT,
+      updated_at      TEXT    NOT NULL,
+      is_dirty        INTEGER NOT NULL DEFAULT 0,
+      yjs_state       TEXT,
+      series_id       INTEGER,
+      content_hash    TEXT,
+      synced_hash     TEXT,
       synced_snapshot TEXT
     )
   `);
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN yjs_state TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN series_id INTEGER`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN backend_uuid TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN content_hash TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN slug TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN synced_hash TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE docs ADD COLUMN synced_snapshot TEXT`); } catch { /* already exists */ }
+
+  const cols: { name: string }[] = await db.select("PRAGMA table_info(docs)");
+  const existing = new Set(cols.map((c) => c.name));
+  const migrations: [string, string][] = [
+    ["yjs_state", "ALTER TABLE docs ADD COLUMN yjs_state TEXT"],
+    ["series_id", "ALTER TABLE docs ADD COLUMN series_id INTEGER"],
+    ["backend_uuid", "ALTER TABLE docs ADD COLUMN backend_uuid TEXT"],
+    ["content_hash", "ALTER TABLE docs ADD COLUMN content_hash TEXT"],
+    ["slug", "ALTER TABLE docs ADD COLUMN slug TEXT"],
+    ["synced_hash", "ALTER TABLE docs ADD COLUMN synced_hash TEXT"],
+    ["synced_snapshot", "ALTER TABLE docs ADD COLUMN synced_snapshot TEXT"],
+  ];
+  for (const [col, sql] of migrations) {
+    if (!existing.has(col)) {
+      try {
+        await db.execute(sql);
+      } catch {
+        /* already exists */
+      }
+    }
+  }
 }
 
 async function docDb() {

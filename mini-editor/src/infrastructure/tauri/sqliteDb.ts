@@ -26,13 +26,9 @@ async function configureWalPragmas(
     "PRAGMA busy_timeout = 5000",
     "PRAGMA temp_store = MEMORY",
   ];
-  for (const pragma of pragmas) {
-    try {
-      await db.execute(pragma);
-    } catch {
-      // ignore unsupported pragma on restricted platforms
-    }
-  }
+  await Promise.allSettled(
+    pragmas.map((pragma) => db.execute(pragma))
+  );
 }
 
 export async function getDb() {

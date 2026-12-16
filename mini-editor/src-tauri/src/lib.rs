@@ -91,6 +91,14 @@ pub fn run() {
                 // App-lifecycle background sync ticker (keeps SQLite caches warm
                 // across the app lifetime regardless of main window visibility).
                 commands::sync_commands::spawn_app_sync_ticker(app.handle().clone());
+
+                // Parallel startup: when launched interactively (not --autostart),
+                // pre-create `main`/`login` hidden immediately so it boots in
+                // parallel with `splash`, and warm the JWT in the background.
+                if !autostart {
+                    commands::window_commands::precreate_initial_window(app.handle());
+                    commands::auth_commands::warm_access_token_bg(app.handle().clone());
+                }
             }
             Ok(())
         })
