@@ -26,7 +26,7 @@ func (h *FolderHandler) ListFolders(c *gin.Context) {
 		response.InternalServerError(c, "Failed to list folders", err)
 		return
 	}
-	response.Success(c, "Folders fetched successfully", dto.FolderListResponse{Items: items})
+	response.OK(c, "Folders fetched successfully", dto.FolderListResponse{Items: items})
 }
 
 func (h *FolderHandler) SyncFolders(c *gin.Context) {
@@ -44,7 +44,7 @@ func (h *FolderHandler) SyncFolders(c *gin.Context) {
 		response.InternalServerError(c, "Failed to sync folders", err)
 		return
 	}
-	response.Success(c, "Folders synced successfully", dto.FolderListResponse{Items: items})
+	response.OK(c, "Folders synced successfully", dto.FolderListResponse{Items: items})
 }
 
 func (h *FolderHandler) DeleteFolderForever(c *gin.Context) {
@@ -56,5 +56,5 @@ func (h *FolderHandler) DeleteFolderForever(c *gin.Context) {
 		response.InternalServerError(c, "Failed to delete folder", err)
 		return
 	}
-	response.Success(c, "Folder deleted successfully", nil)
+	response.OK(c, "Folder deleted successfully", nil)
 }

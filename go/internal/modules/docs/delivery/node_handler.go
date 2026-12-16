@@ -51,7 +51,7 @@ func (h *NodeHandler) ListNodes(c *gin.Context) {
 		response.InternalServerError(c, "Failed to list nodes", err)
 		return
 	}
-	response.Success(c, "Nodes fetched successfully", dto.NodeListResponse{
+	response.OK(c, "Nodes fetched successfully", dto.NodeListResponse{
 		Items: items,
 		Total: len(items),
 	})
@@ -67,7 +67,7 @@ func (h *NodeHandler) GetNodeTree(c *gin.Context) {
 		response.InternalServerError(c, "Failed to get node tree", err)
 		return
 	}
-	response.Success(c, "Node tree fetched successfully", tree)
+	response.OK(c, "Node tree fetched successfully", tree)
 }
 
 func (h *NodeHandler) GetNodeByID(c *gin.Context) {
@@ -84,7 +84,7 @@ func (h *NodeHandler) GetNodeByID(c *gin.Context) {
 		response.InternalServerError(c, "Failed to get node", err)
 		return
 	}
-	response.Success(c, "Node fetched successfully", node)
+	response.OK(c, "Node fetched successfully", node)
 }
 
 func (h *NodeHandler) CreateNode(c *gin.Context) {
@@ -129,7 +129,7 @@ func (h *NodeHandler) UpdateNode(c *gin.Context) {
 		response.InternalServerError(c, "Failed to update node", err)
 		return
 	}
-	response.Success(c, "Node updated successfully", node)
+	response.OK(c, "Node updated successfully", node)
 }
 
 func (h *NodeHandler) DeleteNode(c *gin.Context) {
@@ -142,7 +142,7 @@ func (h *NodeHandler) DeleteNode(c *gin.Context) {
 		response.InternalServerError(c, "Failed to delete node", err)
 		return
 	}
-	response.Success(c, "Node deleted successfully", nil)
+	response.OK(c, "Node deleted successfully", nil)
 }
 
 func (h *NodeHandler) BatchMoveNodes(c *gin.Context) {
@@ -164,7 +164,7 @@ func (h *NodeHandler) BatchMoveNodes(c *gin.Context) {
 		response.InternalServerError(c, "Failed to move nodes", err)
 		return
 	}
-	response.Success(c, "Nodes moved successfully", dto.BatchActionResponse{Affected: affected})
+	response.OK(c, "Nodes moved successfully", dto.BatchActionResponse{Affected: affected})
 }
 
 func (h *NodeHandler) BatchDeleteNodes(c *gin.Context) {
@@ -182,7 +182,7 @@ func (h *NodeHandler) BatchDeleteNodes(c *gin.Context) {
 		response.InternalServerError(c, "Failed to delete nodes", err)
 		return
 	}
-	response.Success(c, "Nodes deleted successfully", dto.BatchActionResponse{Affected: affected})
+	response.OK(c, "Nodes deleted successfully", dto.BatchActionResponse{Affected: affected})
 }
 
 func (h *NodeHandler) SyncNodes(c *gin.Context) {
@@ -200,5 +200,5 @@ func (h *NodeHandler) SyncNodes(c *gin.Context) {
 		response.InternalServerError(c, "Failed to sync nodes", err)
 		return
 	}
-	response.Success(c, "Nodes synced successfully", res)
+	response.OK(c, "Nodes synced successfully", res)
 }
