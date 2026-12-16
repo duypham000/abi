@@ -136,9 +136,8 @@ func (s *gitHubService) ExportNodesToWorkspace(ctx context.Context, userID strin
 		return 0, err
 	}
 
-	lock := s.lockMgr.GetLock(repoPath)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := s.lockMgr.Lock(repoPath)
+	defer unlock()
 
 	nodes, err := s.nodeService.ListNodes(ctx, userID, docsRepo.NodeListFilter{
 		IncludeDeleted: true,
