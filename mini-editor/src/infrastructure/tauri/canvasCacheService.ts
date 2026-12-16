@@ -45,23 +45,39 @@ async function ensureCanvasSchema() {
   if (!db) return;
   await db.execute(`
     CREATE TABLE IF NOT EXISTS canvas (
-      local_id    TEXT    PRIMARY KEY,
-      backend_id  INTEGER,
-      title       TEXT    NOT NULL DEFAULT 'Untitled Canvas',
-      scene       TEXT,
-      metadata    TEXT,
-      status      INTEGER NOT NULL DEFAULT 0,
-      last_synced TEXT,
-      updated_at  TEXT    NOT NULL,
-      deleted     INTEGER NOT NULL DEFAULT 0,
-      is_dirty    INTEGER NOT NULL DEFAULT 0,
+      local_id     TEXT    PRIMARY KEY,
+      backend_id   INTEGER,
+      backend_uuid TEXT,
+      slug         TEXT,
+      title        TEXT    NOT NULL DEFAULT 'Untitled Canvas',
+      scene        TEXT,
+      metadata     TEXT,
+      status       INTEGER NOT NULL DEFAULT 0,
+      last_synced  TEXT,
+      updated_at   TEXT    NOT NULL,
+      deleted      INTEGER NOT NULL DEFAULT 0,
+      is_dirty     INTEGER NOT NULL DEFAULT 0,
       content_hash TEXT
     )
   `);
-  try { await db.execute(`ALTER TABLE canvas ADD COLUMN is_dirty INTEGER NOT NULL DEFAULT 0`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE canvas ADD COLUMN content_hash TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE canvas ADD COLUMN backend_uuid TEXT`); } catch { /* already exists */ }
-  try { await db.execute(`ALTER TABLE canvas ADD COLUMN slug TEXT`); } catch { /* already exists */ }
+
+  const cols: { name: string }[] = await db.select("PRAGMA table_info(canvas)");
+  const existing = new Set(cols.map((c) => c.name));
+  const migrations: [string, string][] = [
+    ["is_dirty", "ALTER TABLE canvas ADD COLUMN is_dirty INTEGER NOT NULL DEFAULT 0"],
+    ["content_hash", "ALTER TABLE canvas ADD COLUMN content_hash TEXT"],
+    ["backend_uuid", "ALTER TABLE canvas ADD COLUMN backend_uuid TEXT"],
+    ["slug", "ALTER TABLE canvas ADD COLUMN slug TEXT"],
+  ];
+  for (const [col, sql] of migrations) {
+    if (!existing.has(col)) {
+      try {
+        await db.execute(sql);
+      } catch {
+        /* already exists */
+      }
+    }
+  }
 }
 
 async function canvasDb() {

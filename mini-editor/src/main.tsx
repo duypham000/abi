@@ -2,6 +2,7 @@ import ReactDOM from "react-dom/client";
 import { Provider } from "react-redux";
 import { store } from "@/presentation/store";
 import MainGate from "@/presentation/features/bootstrap/MainGate";
+import { hydrateFromStorage } from "@/presentation/features/bootstrap/hydrate";
 import { isMobile, resolveMobile } from "@/infrastructure/platform";
 import "./App.css";
 import "./index.css";
@@ -25,6 +26,25 @@ function forceLightThemeOnMobile(): void {
 // and warms shared caches before opening this window. Here we only hydrate auth
 // from the local store (MainGate) and render the app — no loading screen.
 //
+// Kick off SQLite hydration immediately in parallel with `resolveMobile()`
+// (single-flight inside `hydrateFromStorage`, reused by `MainGate`).
+void hydrateFromStorage();
+
+// Prefetch WorkspaceShell chunk in parallel when booting the main workspace
+// route so it is already downloading while `MainGate` finishes hydrating.
+const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
+const isStandaloneRoute =
+  pathname === "/search" ||
+  pathname.startsWith("/doc-popup") ||
+  pathname.startsWith("/panel-popup") ||
+  pathname.startsWith("/settings") ||
+  pathname.startsWith("/docs/") ||
+  pathname === "/files" ||
+  pathname === "/trash";
+if (!isStandaloneRoute) {
+  void import("@/presentation/layout/WorkspaceShell").catch(() => {});
+}
+
 // Resolve the platform BEFORE the first render so `isMobile()` is correct on
 // first paint (avoids a wrong-branch flash in routing/chrome).
 void resolveMobile().then(() => {

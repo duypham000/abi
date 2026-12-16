@@ -1,63 +1,67 @@
-import { useEffect, useRef } from "react";
-import ReactDOM from "react-dom/client";
-import { Provider } from "react-redux";
+/**
+ * Ultra-lightweight splash entry point.
+ *
+ * `splash.html` already paints the branded `#boot-splash` inline on frame 0
+ * with zero JS overhead. Meanwhile, Rust `setup()` has already pre-created the
+ * `main` (or `login`) window hidden in parallel and started a background JWT
+ * refresh — so this script intentionally avoids importing React, Redux, AntD,
+ * or global CSS.
+ *
+ * Its only jobs:
+ * 1. Register the user's global shortcuts (needed especially for `--autostart`,
+ *    where no `main` window is opened).
+ * 2. Mark the tray status online and invoke `coord_start` (which destroys this
+ *    splash immediately on `--autostart`, or acts as a safe no-op fallback if
+ *    `main`/`login` is already booting and will dismiss splash via `coord_ready`).
+ */
+
 import { invoke } from "@tauri-apps/api/core";
-import { store } from "@/presentation/store";
-import { useBootstrap } from "@/presentation/hooks/useBootstrap";
-import { InitScreen } from "@/presentation/features/bootstrap/InitScreen/InitScreen";
+import { getItem } from "@/infrastructure/tauri/kvStore";
 import { registerShortcut } from "@/infrastructure/tauri/shortcutService";
-import "@/App.css";
-import "@/index.css";
+import { setTrayStatus } from "@/infrastructure/tauri/trayStatus";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** Register Tomo's global shortcuts once (handlers live in the Rust coordinator). */
-async function registerShortcuts(): Promise<void> {
-  const { shortcuts } = store.getState().settings;
-  await Promise.all([
+const DEFAULT_SHORTCUTS = {
+  quickCreateDoc: "CommandOrControl+Shift+N",
+  showMainWindow: "CommandOrControl+Shift+T",
+  openSearch: "CommandOrControl+Shift+F",
+};
+
+interface PersistedSettings {
+  shortcuts?: Partial<typeof DEFAULT_SHORTCUTS>;
+}
+
+async function registerShortcutsFromStorage(): Promise<void> {
+  let shortcuts = { ...DEFAULT_SHORTCUTS };
+  try {
+    const raw = await getItem("settings");
+    if (raw) {
+      const parsed = JSON.parse(raw) as PersistedSettings;
+      if (parsed?.shortcuts) {
+        shortcuts = {
+          quickCreateDoc: parsed.shortcuts.quickCreateDoc || shortcuts.quickCreateDoc,
+          showMainWindow: parsed.shortcuts.showMainWindow || shortcuts.showMainWindow,
+          openSearch: parsed.shortcuts.openSearch || shortcuts.openSearch,
+        };
+      }
+    }
+  } catch {
+    // Fall back to default shortcuts
+  }
+
+  await Promise.allSettled([
     registerShortcut(shortcuts.quickCreateDoc, "quickCreateDoc"),
     registerShortcut(shortcuts.showMainWindow, "showMainWindow"),
     registerShortcut(shortcuts.openSearch, "openSearch"),
-  ]).catch(() => {});
+  ]);
 }
 
-/**
- * Bootstrap done — hand off to the Rust coordinator: it opens the right window
- * (main if authenticated, the login modal otherwise), then we close the splash.
- * Tokens + warmed caches were written to the shared keychain/SQLite during
- * bootstrap, so the opened window hydrates instantly.
- */
-async function handOff(): Promise<void> {
+async function bootSplash(): Promise<void> {
   if (!isTauri()) return;
-  await registerShortcuts();
-  // The coordinator opens the right window HIDDEN; that window calls
-  // `coord_ready` once it has painted, which reveals it and dismisses THIS
-  // splash — a seamless hand-off with no white flash and no blank gap.
-  await invoke("coord_start");
+  setTrayStatus("online");
+  await registerShortcutsFromStorage();
+  await invoke("coord_start").catch(() => {});
 }
 
-/**
- * Splash window root. Runs the full app bootstrap (local hydrate → server ping →
- * session refresh → warm shared resources) behind the init screen, then opens
- * the main window and closes itself. The error / session-expired states are
- * handled by InitScreen exactly as before.
- */
-function Splash() {
-  const state = useBootstrap();
-  const opened = useRef(false);
-
-  useEffect(() => {
-    if (state.phase === "ready" && !opened.current) {
-      opened.current = true;
-      void handOff();
-    }
-  }, [state.phase]);
-
-  return <InitScreen {...state} />;
-}
-
-ReactDOM.createRoot(document.getElementById("splash-root") as HTMLElement).render(
-  <Provider store={store}>
-    <Splash />
-  </Provider>
-);
+void bootSplash();

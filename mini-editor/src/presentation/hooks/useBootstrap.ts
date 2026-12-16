@@ -14,15 +14,11 @@ export interface BootstrapState {
   retry: () => void;
 }
 
-const MIN_DISPLAY_MS = 120;
-
 const STEP = {
   loadLocal: "Đang nạp dữ liệu cục bộ…",
-  warm: "Đang xác thực & chuẩn bị tài nguyên…",
+  warm: "Đang chuẩn bị tài nguyên…",
   ready: "Sẵn sàng",
 } as const;
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function useBootstrap(): BootstrapState {
   const [phase, setPhase] = useState<BootstrapPhase>("loading");
@@ -30,7 +26,6 @@ export function useBootstrap(): BootstrapState {
   const startedRef = useRef(false);
 
   const run = useCallback(async () => {
-    const startedAt = Date.now();
     setPhase("loading");
 
     setStep(STEP.loadLocal);
@@ -41,8 +36,6 @@ export function useBootstrap(): BootstrapState {
     setTrayStatus("online");
 
     await warmSharedResources((msg) => setStep(msg));
-    const elapsed = Date.now() - startedAt;
-    if (elapsed < MIN_DISPLAY_MS) await sleep(MIN_DISPLAY_MS - elapsed);
     setStep(STEP.ready);
     setPhase("ready");
   }, []);

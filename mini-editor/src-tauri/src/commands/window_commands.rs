@@ -334,6 +334,20 @@ pub fn coord_is_mobile() -> bool {
     cfg!(mobile)
 }
 
+/// Pre-create the initial target window (`main` if authenticated, `login`
+/// otherwise) HIDDEN during `lib.rs::setup()` so its WebView2 boots in parallel
+/// with the lightweight splash window instead of waiting for `coord_start`.
+#[cfg(desktop)]
+pub fn precreate_initial_window(app: &AppHandle) {
+    if authed() {
+        if app.get_webview_window(MAIN).is_none() {
+            show_main(app);
+        }
+    } else if app.get_webview_window(LOGIN).is_none() {
+        open_login(app);
+    }
+}
+
 #[tauri::command]
 pub async fn coord_start(app: tauri::AppHandle) {
     #[cfg(desktop)]
@@ -347,9 +361,14 @@ pub async fn coord_start(app: tauri::AppHandle) {
             }
             return;
         }
+        // If `precreate_initial_window` already spawned the target window
+        // hidden, do NOT call `show()` prematurely — wait for its `coord_ready`
+        // after first paint so there is no white flash.
         if authed() {
-            show_main(&app);
-        } else {
+            if app.get_webview_window(MAIN).is_none() {
+                show_main(&app);
+            }
+        } else if app.get_webview_window(LOGIN).is_none() {
             open_login(&app);
         }
     }

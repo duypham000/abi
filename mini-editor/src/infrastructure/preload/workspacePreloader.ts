@@ -40,7 +40,6 @@ import { authApi } from "@/infrastructure/api/authApi";
 import { docsApi } from "@/infrastructure/api/docsApi";
 import { canvasApi } from "@/infrastructure/api/canvasApi";
 import { githubApi } from "@/infrastructure/api/githubApi";
-import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
 
 const STEP_TIMEOUT_MS = 8000;
 
@@ -388,6 +387,9 @@ export async function ensureAppResourcesFresh(
           label: "AI Agent & Mô hình",
           run: async (_activeToken, force) => {
             try {
+              const { useAgentStore } = await import(
+                "@/presentation/features/agent/store/agentStore"
+              );
               await useAgentStore.getState().hydrate();
               const reachable = await withTimeout(
                 useAgentStore
@@ -441,20 +443,30 @@ export async function ensureAppResourcesFresh(
       });
 
       try {
-        for (let i = 0; i < tasks.length; i += 1) {
-          const task = tasks[i];
-          if (i > 0) {
-            await broadcastProgress({
-              active: true,
-              total: tasks.length,
-              completed: i,
-              currentLabel: task.label,
-              lastCompletedAt: prevCompletedAt,
-              ownerWindow,
-            });
-          }
-          await task.run(token, forceRemote);
-        }
+        let completed = 0;
+        const remainingLabels = new Set(tasks.map((t) => t.label));
+
+        await Promise.allSettled(
+          tasks.map(async (task) => {
+            try {
+              await task.run(token, forceRemote);
+            } finally {
+              completed += 1;
+              remainingLabels.delete(task.label);
+              const nextLabel = remainingLabels.values().next().value ?? "";
+              if (completed < tasks.length) {
+                void broadcastProgress({
+                  active: true,
+                  total: tasks.length,
+                  completed,
+                  currentLabel: nextLabel,
+                  lastCompletedAt: prevCompletedAt,
+                  ownerWindow,
+                });
+              }
+            }
+          })
+        );
       } finally {
         await broadcastProgress(
           {

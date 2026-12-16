@@ -9,9 +9,9 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(not(target_os = "android"))]
 const KEYRING_SERVICE: &str = "com.tomo.app";
@@ -280,8 +280,26 @@ pub fn init_token_store(app: &AppHandle) {
     let _ = app;
 }
 
+/// Process-wide in-memory cache of the refresh token loaded from OS Keyring / file.
+/// `None` = not loaded yet; `Some(None)` = confirmed no token; `Some(Some(tok))` = cached token.
+/// Eliminates repeated synchronous Win32 CredReadW / Keychain calls during boot.
+static REFRESH_TOKEN_CACHE: OnceLock<Mutex<Option<Option<String>>>> = OnceLock::new();
+
+fn refresh_cache() -> &'static Mutex<Option<Option<String>>> {
+    REFRESH_TOKEN_CACHE.get_or_init(|| Mutex::new(None))
+}
+
 fn load_refresh_token() -> Result<Option<String>, String> {
-    token_store::load()
+    if let Ok(guard) = refresh_cache().lock() {
+        if let Some(ref cached) = *guard {
+            return Ok(cached.clone());
+        }
+    }
+    let loaded = token_store::load()?;
+    if let Ok(mut guard) = refresh_cache().lock() {
+        *guard = Some(loaded.clone());
+    }
+    Ok(loaded)
 }
 
 /// Synchronous, network-free check used by the coordinator to gate windows:
@@ -292,11 +310,19 @@ pub fn has_session() -> bool {
 }
 
 fn store_refresh_token(token: &str) -> Result<(), String> {
-    token_store::store(token)
+    token_store::store(token)?;
+    if let Ok(mut guard) = refresh_cache().lock() {
+        *guard = Some(Some(token.to_string()));
+    }
+    Ok(())
 }
 
 fn delete_refresh_token() -> Result<(), String> {
-    token_store::delete()
+    token_store::delete()?;
+    if let Ok(mut guard) = refresh_cache().lock() {
+        *guard = Some(None);
+    }
+    Ok(())
 }
 
 /// Persist a freshly obtained token pair and notify all windows.
@@ -343,13 +369,10 @@ pub async fn auth_login(
     Ok(body.data.access_token)
 }
 
-#[tauri::command]
-pub async fn auth_access_token(
-    app: AppHandle,
-    core: State<'_, AuthCore>,
-    api_base: Option<String>,
+async fn fetch_or_refresh_access_token(
+    app: &AppHandle,
+    core: &AuthCore,
 ) -> Result<Option<String>, String> {
-    core.update_api_base_if_valid(api_base);
     // Fast path: a still-valid cached access token.
     if let Some(tok) = core.valid_access() {
         return Ok(Some(tok));
@@ -360,7 +383,7 @@ pub async fn auth_access_token(
         None => return Ok(None),
     };
 
-    // Single-flight: only one window actually refreshes; the rest wait then read
+    // Single-flight: only one caller actually refreshes; the rest wait then read
     // the freshly cached token.
     let _guard = core.refresh_lock.lock().await;
     if let Some(tok) = core.valid_access() {
@@ -387,7 +410,7 @@ pub async fn auth_access_token(
             let _ = delete_refresh_token();
             let _ = app.emit("auth://changed", ());
             #[cfg(desktop)]
-            crate::commands::window_commands::open_login(&app);
+            crate::commands::window_commands::open_login(app);
             return Ok(None);
         } else {
             // Server error (5xx) -> treat as server dead/network error
@@ -397,8 +420,32 @@ pub async fn auth_access_token(
 
     let body: ApiEnvelope<TokenResponse> =
         res.json().await.map_err(|e| format!("decode: {e}"))?;
-    apply_tokens(&core, &app, &body.data)?;
+    apply_tokens(core, app, &body.data)?;
     Ok(Some(body.data.access_token))
+}
+
+/// Fire-and-forget background access-token warm-up called from `lib.rs::setup()`.
+/// Runs concurrently while the initial WebView2 windows boot, so `main` gets a
+/// fresh JWT without blocking the splash screen on slow/offline networks.
+#[cfg(desktop)]
+pub fn warm_access_token_bg(app: AppHandle) {
+    if !has_session() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let core = app.state::<AuthCore>();
+        let _ = fetch_or_refresh_access_token(&app, &core).await;
+    });
+}
+
+#[tauri::command]
+pub async fn auth_access_token(
+    app: AppHandle,
+    core: State<'_, AuthCore>,
+    api_base: Option<String>,
+) -> Result<Option<String>, String> {
+    core.update_api_base_if_valid(api_base);
+    fetch_or_refresh_access_token(&app, &core).await
 }
 
 #[tauri::command]
