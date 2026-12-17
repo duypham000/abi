@@ -35,6 +35,7 @@ import {
   WarningOutlined,
   CloudDownloadOutlined,
   CloudSyncOutlined,
+  AudioOutlined,
 } from "@ant-design/icons";
 import type { EditorSettings } from "@/presentation/features/docs/pages/DocEditorPage/DocEditorPage";
 import type { SaveStatus } from "../../../../hooks/useDocEditor";
@@ -108,6 +109,9 @@ interface DocEditorToolbarProps {
   isApplyingBackendSync?: boolean;
   onBackendSyncClick?: () => void;
   onCheckBackendSyncStatus?: () => void;
+  isSttOpen?: boolean;
+  isSttRecording?: boolean;
+  onToggleStt?: () => void;
 }
 
 function formatSyncTime(iso: string | null | undefined): string {
@@ -193,6 +197,9 @@ export function DocEditorToolbar({
   isApplyingBackendSync = false,
   onBackendSyncClick,
   onCheckBackendSyncStatus,
+  isSttOpen = false,
+  isSttRecording = false,
+  onToggleStt,
 }: DocEditorToolbarProps) {
   const titleInputRef = useRef<InputRef>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -613,6 +620,32 @@ export function DocEditorToolbar({
             <RedoOutlined className="toolbar-btn-icon" />
           </button>
         </Tooltip>
+
+        {onToggleStt && (
+          <Tooltip title="Nhập liệu giọng nói (Speech to Text)">
+            <button
+              className={`toolbar-btn${isSttOpen ? " toolbar-btn--active" : ""}`}
+              style={{ position: "relative" }}
+              onClick={onToggleStt}
+              aria-label="Speech to Text"
+            >
+              <AudioOutlined className="toolbar-btn-icon" />
+              {isSttRecording && (
+                <span
+                  style={{
+                    position: "absolute",
+                    top: 4,
+                    right: 4,
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    backgroundColor: "#ef4444",
+                  }}
+                />
+              )}
+            </button>
+          </Tooltip>
+        )}
 
         <span className="toolbar-divider" />
 

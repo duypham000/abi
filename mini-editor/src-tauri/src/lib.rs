@@ -24,6 +24,7 @@ pub fn run() {
     builder
         .manage(commands::auth_commands::AuthCore::new())
         .manage(commands::sync_commands::AppSyncCoordinator::new())
+        .manage(services::stt_audio_service::SttAudioManager::new())
         .setup(|app| {
             // Resolve the platform token store (no-op except on Android, where it
             // caches the app-private file path used to persist the refresh token).
@@ -175,6 +176,13 @@ pub fn run() {
             commands::sync_commands::sync_publish_progress,
             commands::sync_commands::sync_get_progress,
             commands::sync_commands::sync_broadcast_cache_invalidation,
+            commands::stt_commands::cmd_stt_capabilities,
+            commands::stt_commands::cmd_stt_list_devices,
+            commands::stt_commands::cmd_stt_list_windows,
+            commands::stt_commands::cmd_stt_start_capture,
+            commands::stt_commands::cmd_stt_pause_capture,
+            commands::stt_commands::cmd_stt_resume_capture,
+            commands::stt_commands::cmd_stt_stop_capture,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

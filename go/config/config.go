@@ -36,6 +36,16 @@ type Config struct {
 	GemOpsBasicPass      string
 	GemOpsDefaultHarness string
 	GemOpsTurnTimeout    time.Duration
+	DeepgramAPIKeys      []string
+	DeepgramSTTModel     string
+	DeepgramBaseURL      string
+	GroqAPIKeys          []string
+	GroqSTTModel         string
+	GroqBaseURL          string
+	STTMaxUploadMB       int
+	STTCooldown          time.Duration
+	STTTimeout           time.Duration
+	STTRequireAuth       bool
 }
 
 func LoadConfig() *Config {
@@ -96,6 +106,16 @@ func LoadConfig() *Config {
 		GemOpsBasicPass:      getEnv("GEMOPS_BASIC_PASS", getEnv("WEB_BASIC_PASS", "")),
 		GemOpsDefaultHarness: getEnv("GEMOPS_DEFAULT_HARNESS", ""),
 		GemOpsTurnTimeout:    time.Duration(getEnvAsInt("GEMOPS_TURN_TIMEOUT_SEC", 300)) * time.Second,
+		DeepgramAPIKeys:      parseAPIKeyList("DEEPGRAM_API_KEYS", "DEEPGRAM_API_KEY"),
+		DeepgramSTTModel:     getEnv("DEEPGRAM_STT_MODEL", "nova-3"),
+		DeepgramBaseURL:      strings.TrimRight(getEnv("DEEPGRAM_BASE_URL", "https://api.deepgram.com"), "/"),
+		GroqAPIKeys:          parseAPIKeyList("GROQ_API_KEYS", "GROQ_API_KEY"),
+		GroqSTTModel:         getEnv("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
+		GroqBaseURL:          strings.TrimRight(getEnv("GROQ_BASE_URL", "https://api.groq.com"), "/"),
+		STTMaxUploadMB:       getEnvAsInt("STT_MAX_UPLOAD_MB", 25),
+		STTCooldown:          time.Duration(getEnvAsInt("STT_COOLDOWN_SEC", 60)) * time.Second,
+		STTTimeout:           time.Duration(getEnvAsInt("STT_TIMEOUT_SEC", 45)) * time.Second,
+		STTRequireAuth:       getEnvAsBool("STT_REQUIRE_AUTH", false),
 	}
 }
 
@@ -182,4 +202,33 @@ func getEnvAsBool(key string, fallback bool) bool {
 		}
 	}
 	return fallback
+}
+
+func parseAPIKeyList(multiEnvKey, singleEnvKey string) []string {
+	seen := make(map[string]struct{})
+	var keys []string
+
+	appendParts := func(raw string) {
+		if raw == "" {
+			return
+		}
+		fields := strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+		})
+		for _, f := range fields {
+			k := strings.TrimSpace(strings.Trim(f, `"'`))
+			if k == "" {
+				continue
+			}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+
+	appendParts(os.Getenv(multiEnvKey))
+	appendParts(os.Getenv(singleEnvKey))
+	return keys
 }

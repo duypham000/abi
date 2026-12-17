@@ -6,6 +6,7 @@ import {
   SettingsIcon,
   SearchIcon,
   Languages,
+  MicIcon,
   FilePlusIcon,
   RotateCcwIcon,
   SquareSplitHorizontalIcon,
@@ -56,6 +57,7 @@ const FEATURE_PANELS: { type: PanelType; icon: ReactNode }[] = [
   { type: PANEL_TYPES.AGENT,       icon: <SparklesIcon size={ICON} /> },
   { type: PANEL_TYPES.WORKFLOW,    icon: <WorkflowIcon size={ICON} /> },
   { type: PANEL_TYPES.TRANSLATE,   icon: <Languages size={ICON} /> },
+  { type: PANEL_TYPES.STT,         icon: <MicIcon size={ICON} /> },
   { type: PANEL_TYPES.SEARCH,      icon: <SearchIcon size={ICON} /> },
   { type: PANEL_TYPES.SETTINGS,    icon: <SettingsIcon size={ICON} /> },
 ];

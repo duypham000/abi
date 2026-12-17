@@ -57,6 +57,7 @@ export const PANEL_ABBR: Partial<Record<PanelType, string>> = {
   [PANEL_TYPES.SETTINGS]:     "ST",
   [PANEL_TYPES.SEARCH]:       "SR",
   [PANEL_TYPES.TRANSLATE]:    "TR",
+  [PANEL_TYPES.STT]:          "MC",
   [PANEL_TYPES.AGENT]:        "AI",
   [PANEL_TYPES.WORKFLOW]:     "WF",
 };
@@ -72,6 +73,7 @@ const PANEL_ICONS: Partial<Record<PanelType, string>> = {
   [PANEL_TYPES.SETTINGS]:     "⚙️",
   [PANEL_TYPES.SEARCH]:       "🔍",
   [PANEL_TYPES.TRANSLATE]:    "🌐",
+  [PANEL_TYPES.STT]:          "🎙️",
   [PANEL_TYPES.AGENT]:        "✨",
   [PANEL_TYPES.WORKFLOW]:     "🔀",
 };

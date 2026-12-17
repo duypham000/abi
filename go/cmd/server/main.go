@@ -19,6 +19,7 @@ import (
 	"tomo-backend/internal/modules/docs"
 	"tomo-backend/internal/modules/github"
 	"tomo-backend/internal/modules/mcp"
+	"tomo-backend/internal/modules/stt"
 
 	"github.com/gin-gonic/gin"
 )
@@ -67,6 +68,8 @@ func main() {
 
 	// Initialize GemOps Agent bridge module
 	agentModule := agent.InitModule(cfg, jwtManager)
+	// Initialize Speech-to-Text (Deepgram <-> Groq) gateway module
+	sttModule := stt.InitModule(cfg)
 	gemOpsInfo := agentModule.Client.Info()
 	logger.Log.Info("Initialized GemOps Agent bridge",
 		"mode", gemOpsInfo.Mode,
@@ -144,6 +147,7 @@ func main() {
 		githubModule.RegisterRoutes(rg, jwtManager)
 		mcpModule.RegisterRoutes(rg, jwtManager)
 		agentModule.RegisterRoutes(rg)
+		sttModule.RegisterRoutes(rg, jwtManager)
 	}
 
 	// Root /mcp endpoint (Streamable HTTP)
@@ -155,6 +159,9 @@ func main() {
 
 	goApiV1 := router.Group("/go/api/v1")
 	registerApiRoutes(goApiV1)
+
+	goV1 := router.Group("/go/v1")
+	sttModule.RegisterRoutes(goV1, jwtManager)
 
 	// 7. Start HTTP Server with Graceful Shutdown
 	srv := &http.Server{

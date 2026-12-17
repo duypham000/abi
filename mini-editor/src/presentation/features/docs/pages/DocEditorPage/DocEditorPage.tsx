@@ -27,6 +27,8 @@ import { useYjsCollaboration } from "../../hooks/useYjsCollaboration";
 import { useGitDocSync } from "../../hooks/useGitDocSync";
 import type { BlockNoteChangeMeta } from "@/presentation/components/BlockNote/useBlockNoteEditor";
 import { useAgentStore } from "@/presentation/features/agent/store/agentStore";
+import { DocSttWidget } from "@/presentation/features/stt/components/DocSttWidget";
+import { useSttStore } from "@/presentation/features/stt/store/sttStore";
 import { DocRevisionPanel } from "./components/DocRevisionPanel/DocRevisionPanel";
 import { FindReplaceBar } from "./components/FindReplaceBar/FindReplaceBar";
 import { useFindAndReplace } from "./hooks/useFindAndReplace";
@@ -169,6 +171,8 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
   findReplaceRef.current = findReplace;
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [isSttOpen, setIsSttOpen] = useState(false);
+  const isSttRecording = useSttStore((s) => s.recordingState === "recording");
   const editorAreaRef = useRef<HTMLDivElement | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const editorRef = useRef<any>(null);
@@ -1394,6 +1398,9 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
           isApplyingBackendSync={isApplyingBackendSync}
           onBackendSyncClick={handleBackendSyncClick}
           onCheckBackendSyncStatus={handleCheckBackendSyncStatus}
+          isSttOpen={isSttOpen}
+          isSttRecording={isSttRecording}
+          onToggleStt={() => setIsSttOpen((v) => !v)}
         />
       )}
 
@@ -1403,6 +1410,12 @@ export default function DocEditorPage({ panelMode, docIdProp }: DocEditorPagePro
         ) : (
           <>
             <div className="doc-editor-editor-area" ref={editorAreaRef} style={{ position: "relative" }}>
+              <DocSttWidget
+                docId={docId}
+                editor={editor}
+                open={isSttOpen}
+                onClose={() => setIsSttOpen(false)}
+              />
               {findReplace.isOpen && (
                 <FindReplaceBar
                   mode={findReplace.mode}

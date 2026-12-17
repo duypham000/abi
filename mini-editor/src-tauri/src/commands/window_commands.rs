@@ -179,6 +179,8 @@ fn title_for_panel(panel_type: &str) -> &'static str {
         "api"           => "API Client",
         "settings"      => "Settings",
         "search"        => "Search",
+        "translate"     => "Translate",
+        "stt"           => "Speech to Text",
         _               => "Panel",
     }
 }

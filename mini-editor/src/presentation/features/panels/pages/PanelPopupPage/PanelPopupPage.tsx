@@ -14,6 +14,7 @@ const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages
 const SettingsPage     = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
 const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
 const TranslatePage     = lazy(() => import("@/presentation/features/translate/pages/TranslatePage"));
+const SttPage           = lazy(() => import("@/presentation/features/stt/pages/SttPage"));
 const AgentPanelPage    = lazy(() => import("@/presentation/features/agent/pages/AgentPanelPage"));
 const AgentPlanPage     = lazy(() => import("@/presentation/features/agent/pages/AgentPlanPage"));
 const WorkflowPanelPage = lazy(() => import("@/presentation/features/agent/pages/WorkflowPanelPage"));
@@ -82,6 +83,8 @@ export default function PanelPopupPage() {
         return <PanelSuspense><SearchOverlayPage panelMode /></PanelSuspense>;
       case PANEL_TYPES.TRANSLATE:
         return <PanelSuspense><TranslatePage panelMode /></PanelSuspense>;
+      case PANEL_TYPES.STT:
+        return <PanelSuspense><SttPage panelMode /></PanelSuspense>;
       case PANEL_TYPES.AGENT:
         return <PanelSuspense><AgentPanelPage panelMode presentationMode="popup" /></PanelSuspense>;
       case PANEL_TYPES.AGENT_PLAN:
