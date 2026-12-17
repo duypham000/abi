@@ -26,6 +26,14 @@ services:
       - API_KEY_DEFAULT_TTL_DAYS=${API_KEY_DEFAULT_TTL_DAYS:-0}
       - API_KEY_MAX_COUNT=${API_KEY_MAX_COUNT:-100}
       - API_KEY_ENFORCE_SCOPES=${API_KEY_ENFORCE_SCOPES:-false}
+      - DEEPGRAM_API_KEYS=${DEEPGRAM_API_KEYS:-}
+      - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY:-}
+      - DEEPGRAM_STT_MODEL=${DEEPGRAM_STT_MODEL:-nova-3}
+      - GROQ_API_KEYS=${GROQ_API_KEYS:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_STT_MODEL=${GROQ_STT_MODEL:-whisper-large-v3-turbo}
+      - STT_MAX_UPLOAD_MB=${STT_MAX_UPLOAD_MB:-25}
+      - STT_REQUIRE_AUTH=${STT_REQUIRE_AUTH:-false}
     volumes:
       - tomo_workspace_data:/app/data
       - /run/agent:/run/agent

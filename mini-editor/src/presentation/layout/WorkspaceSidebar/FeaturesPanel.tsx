@@ -5,6 +5,7 @@ import {
   SettingsIcon,
   SearchIcon,
   Languages,
+  MicIcon,
   SparklesIcon,
   WorkflowIcon,
 } from "lucide-react";
@@ -19,6 +20,7 @@ const FEATURES: { type: PanelType; icon: React.ReactNode; emoji: string }[] = [
   { type: PANEL_TYPES.AGENT,       icon: <SparklesIcon size={22} />,        emoji: "✨" },
   { type: PANEL_TYPES.WORKFLOW,    icon: <WorkflowIcon size={22} />,        emoji: "🔀" },
   { type: PANEL_TYPES.TRANSLATE,   icon: <Languages size={22} />,           emoji: "🌐" },
+  { type: PANEL_TYPES.STT,         icon: <MicIcon size={22} />,             emoji: "🎙️" },
   { type: PANEL_TYPES.SEARCH,      icon: <SearchIcon size={22} />,          emoji: "🔍" },
   { type: PANEL_TYPES.SETTINGS,    icon: <SettingsIcon size={22} />,        emoji: "⚙️" },
 ];

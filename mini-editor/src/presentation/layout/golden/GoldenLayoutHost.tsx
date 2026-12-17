@@ -24,6 +24,7 @@ const CanvasEditorPage = lazy(() => import("@/presentation/features/canvas/pages
 const SettingsPage = lazy(() => import("@/presentation/features/settings/pages/SettingsPage/SettingsPage"));
 const SearchOverlayPage = lazy(() => import("@/presentation/features/search/pages/SearchOverlayPage"));
 const TranslatePage = lazy(() => import("@/presentation/features/translate/pages/TranslatePage"));
+const SttPage = lazy(() => import("@/presentation/features/stt/pages/SttPage"));
 const AgentPanelPage = lazy(() => import("@/presentation/features/agent/pages/AgentPanelPage"));
 const AgentPlanPage = lazy(() => import("@/presentation/features/agent/pages/AgentPlanPage"));
 const WorkflowPanelPage = lazy(() => import("@/presentation/features/agent/pages/WorkflowPanelPage"));
@@ -49,6 +50,7 @@ export const componentMap: ComponentMap = {
   [PANEL_TYPES.SETTINGS]: (state) => <PanelSuspense><SettingsPage panelMode initialSection={state.section as string | undefined} /></PanelSuspense>,
   [PANEL_TYPES.SEARCH]: () => <PanelSuspense><SearchOverlayPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.TRANSLATE]: () => <PanelSuspense><TranslatePage panelMode /></PanelSuspense>,
+  [PANEL_TYPES.STT]: () => <PanelSuspense><SttPage panelMode /></PanelSuspense>,
   [PANEL_TYPES.AGENT]: () => (
     <PanelSuspense>
       <AgentPanelPage

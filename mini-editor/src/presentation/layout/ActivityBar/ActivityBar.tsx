@@ -14,6 +14,7 @@ import {
   GitBranchIcon,
   SparklesIcon,
   WorkflowIcon,
+  MicIcon,
 } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 import { useGoldenLayout } from "../golden/GoldenLayoutContext";
@@ -114,6 +115,32 @@ function SettingsItem({ isActive, onOpen }: { isActive: boolean; onOpen: () => v
   );
 }
 
+// ── STT tab item (opens Speech to Text in a GoldenLayout tab) ─────────────
+function SttTabItem({ onOpen }: { onOpen: () => void }) {
+  const dragRef = useDragHandle(PANEL_TYPES.STT);
+
+  return (
+    <div className="activity-item">
+      <button
+        className="activity-item__btn"
+        title="Speech to Text"
+        onClick={onOpen}
+        aria-label="Speech to Text"
+      >
+        <span className="activity-item__icon"><MicIcon size={20} /></span>
+      </button>
+      <span
+        ref={dragRef}
+        className="activity-item__drag"
+        title="Drag to open Speech to Text in a GoldenLayout tab"
+        draggable={false}
+      >
+        <GripVerticalIcon size={10} />
+      </span>
+    </div>
+  );
+}
+
 // ── Workflow tab item (opens Workflow DAG in a GoldenLayout tab) ───────────
 function WorkflowTabItem({ onOpen }: { onOpen: () => void }) {
   const dragRef = useDragHandle(PANEL_TYPES.WORKFLOW);
@@ -194,6 +221,9 @@ export function ActivityBar() {
       </div>
 
       <div className="activity-bar__bottom">
+        <SttTabItem
+          onOpen={() => openPanel(PANEL_TYPES.STT, {}, { title: PANEL_TITLES[PANEL_TYPES.STT], singleton: true })}
+        />
         <WorkflowTabItem
           onOpen={() => openPanel(PANEL_TYPES.WORKFLOW, {}, { title: PANEL_TITLES[PANEL_TYPES.WORKFLOW], singleton: true })}
         />
