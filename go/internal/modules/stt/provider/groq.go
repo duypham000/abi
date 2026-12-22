@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"path/filepath"
 	"strings"
 	"time"
@@ -25,14 +26,17 @@ func NewGroqClient(baseURL, model string, timeout time.Duration) *GroqClient {
 	if baseURL == "" {
 		baseURL = "https://api.groq.com"
 	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	baseURL = strings.TrimSuffix(baseURL, "/openai/v1")
+	baseURL = strings.TrimSuffix(baseURL, "/v1")
 	if model == "" {
-		model = "whisper-large-v3-turbo"
+		model = "whisper-large-v3"
 	}
 	if timeout <= 0 {
 		timeout = 45 * time.Second
 	}
 	return &GroqClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
+		baseURL: baseURL,
 		model:   model,
 		httpClient: &http.Client{
 			Timeout: timeout,
@@ -65,7 +69,11 @@ func (c *GroqClient) Transcribe(ctx context.Context, apiKey string, opts dto.Tra
 	writer := multipart.NewWriter(&bodyBuf)
 
 	filename := sanitizeAudioFilename(opts.Filename, opts.ContentType)
-	part, err := writer.CreateFormFile("file", filename)
+	contentType := DetectAudioContentType(filename, opts.ContentType, opts.AudioBytes)
+	partHeader := make(textproto.MIMEHeader)
+	partHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, escapeQuotes(filename)))
+	partHeader.Set("Content-Type", contentType)
+	part, err := writer.CreatePart(partHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +83,7 @@ func (c *GroqClient) Transcribe(ctx context.Context, apiKey string, opts dto.Tra
 
 	_ = writer.WriteField("model", c.model)
 	_ = writer.WriteField("response_format", "verbose_json")
+	_ = writer.WriteField("timestamp_granularities[]", "segment")
 	_ = writer.WriteField("temperature", "0")
 
 	if isoLang := normalizeGroqLanguage(opts.Language); isoLang != "" {
@@ -139,8 +148,8 @@ func (c *GroqClient) Transcribe(ctx context.Context, apiKey string, opts dto.Tra
 	var segments []dto.TranscriptSegment
 	var keptTexts []string
 	for _, seg := range parsed.Segments {
-		// Filter Whisper hallucinations on silent audio chunks
-		if seg.NoSpeechProb > 0.85 && seg.AvgLogprob < -1.0 {
+		// Filter Whisper hallucinations on silent/noisy audio chunks
+		if seg.NoSpeechProb > 0.80 || (seg.NoSpeechProb > 0.60 && seg.AvgLogprob < -0.80) || seg.CompressionRatio > 2.4 {
 			continue
 		}
 		clean := strings.TrimSpace(seg.Text)
@@ -201,4 +210,10 @@ func normalizeGroqLanguage(lang string) string {
 		l = l[:idx]
 	}
 	return l
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+func escapeQuotes(s string) string {
+	return quoteEscaper.Replace(s)
 }

@@ -31,7 +31,7 @@ services:
       - DEEPGRAM_STT_MODEL=${DEEPGRAM_STT_MODEL:-nova-3}
       - GROQ_API_KEYS=${GROQ_API_KEYS:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
-      - GROQ_STT_MODEL=${GROQ_STT_MODEL:-whisper-large-v3-turbo}
+      - GROQ_STT_MODEL=${GROQ_STT_MODEL:-whisper-large-v3}
       - STT_MAX_UPLOAD_MB=${STT_MAX_UPLOAD_MB:-25}
       - STT_REQUIRE_AUTH=${STT_REQUIRE_AUTH:-false}
     volumes:
