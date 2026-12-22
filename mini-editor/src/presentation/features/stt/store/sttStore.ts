@@ -237,6 +237,19 @@ export const useSttStore = create<SttStoreState>((set, get) => ({
           }));
 
           const cur = get();
+          const recentTail = cur.entries
+            .filter((e) => e.status === "done" && e.text.trim())
+            .slice(-2)
+            .map((e) => e.text.trim())
+            .join(" ")
+            .slice(-150)
+            .trim();
+          const basePrompt = cur.prompt.trim();
+          const effectivePrompt = [basePrompt, recentTail]
+            .filter(Boolean)
+            .join(" · ")
+            .slice(0, 220);
+
           void reduxStore
             .dispatch(
               sttApi.endpoints.transcribeSttAudio.initiate({
@@ -244,7 +257,7 @@ export const useSttStore = create<SttStoreState>((set, get) => ({
                 filename: `segment-${seg.seq}.wav`,
                 language: cur.language,
                 provider: cur.provider,
-                prompt: cur.prompt,
+                prompt: effectivePrompt,
                 source: cur.source,
               }),
             )

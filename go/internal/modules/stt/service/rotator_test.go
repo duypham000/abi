@@ -165,3 +165,58 @@ func TestNoProvidersConfigured(t *testing.T) {
 		t.Fatalf("expected ErrNoProvidersConfigured, got %v", err)
 	}
 }
+
+func TestGroqClientMultipartAndHallucinationFilter(t *testing.T) {
+	var gotPath string
+	var gotFileCT string
+	var gotGranularity string
+	var gotModel string
+
+	gqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			t.Fatalf("parse multipart failed: %v", err)
+		}
+		gotGranularity = r.FormValue("timestamp_granularities[]")
+		gotModel = r.FormValue("model")
+		if fh := r.MultipartForm.File["file"]; len(fh) > 0 {
+			gotFileCT = fh[0].Header.Get("Content-Type")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"language": "vi",
+			"duration": 3.0,
+			"text":     "Xin chào mọi người. Cảm ơn bạn đã xem video.",
+			"segments": []map[string]any{
+				{"start": 0.0, "end": 1.5, "text": "Xin chào mọi người.", "no_speech_prob": 0.05, "avg_logprob": -0.2, "compression_ratio": 1.1},
+				{"start": 1.5, "end": 2.5, "text": "Cảm ơn bạn đã xem video.", "no_speech_prob": 0.92, "avg_logprob": -0.5, "compression_ratio": 1.2},
+				{"start": 2.5, "end": 3.0, "text": "lặp lặp lặp lặp", "no_speech_prob": 0.1, "avg_logprob": -0.4, "compression_ratio": 3.1},
+			},
+		})
+	}))
+	defer gqSrv.Close()
+
+	client := provider.NewGroqClient(gqSrv.URL+"/openai/v1/", "", 5*time.Second)
+	res, err := client.Transcribe(context.Background(), "gsk-test-key", dto.TranscribeOptions{
+		Filename:   "chunk.wav",
+		AudioBytes: []byte("RIFF0000WAVEfmt "),
+	})
+	if err != nil {
+		t.Fatalf("groq transcribe failed: %v", err)
+	}
+	if gotPath != "/openai/v1/audio/transcriptions" {
+		t.Fatalf("unexpected path %s", gotPath)
+	}
+	if gotModel != "whisper-large-v3" {
+		t.Fatalf("expected whisper-large-v3, got %s", gotModel)
+	}
+	if gotFileCT != "audio/wav" {
+		t.Fatalf("expected audio/wav part content-type, got %q", gotFileCT)
+	}
+	if gotGranularity != "segment" {
+		t.Fatalf("expected timestamp_granularities[]=segment, got %q", gotGranularity)
+	}
+	if res.Text != "Xin chào mọi người." {
+		t.Fatalf("expected hallucinated segments filtered out, got %q", res.Text)
+	}
+}

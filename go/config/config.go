@@ -110,7 +110,7 @@ func LoadConfig() *Config {
 		DeepgramSTTModel:     getEnv("DEEPGRAM_STT_MODEL", "nova-3"),
 		DeepgramBaseURL:      strings.TrimRight(getEnv("DEEPGRAM_BASE_URL", "https://api.deepgram.com"), "/"),
 		GroqAPIKeys:          parseAPIKeyList("GROQ_API_KEYS", "GROQ_API_KEY"),
-		GroqSTTModel:         getEnv("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
+		GroqSTTModel:         getEnv("GROQ_STT_MODEL", "whisper-large-v3"),
 		GroqBaseURL:          strings.TrimRight(getEnv("GROQ_BASE_URL", "https://api.groq.com"), "/"),
 		STTMaxUploadMB:       getEnvAsInt("STT_MAX_UPLOAD_MB", 25),
 		STTCooldown:          time.Duration(getEnvAsInt("STT_COOLDOWN_SEC", 60)) * time.Second,

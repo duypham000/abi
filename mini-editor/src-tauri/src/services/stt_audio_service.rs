@@ -569,13 +569,30 @@ mod win_impl {
             return Vec::new();
         }
         let mut resampled = Vec::with_capacity(out_len);
-        for i in 0..out_len {
-            let src_pos = i as f64 * ratio;
-            let idx = src_pos.floor() as usize;
-            let frac = (src_pos - idx as f64) as f32;
-            let s0 = mono[idx.min(mono.len() - 1)];
-            let s1 = mono[(idx + 1).min(mono.len() - 1)];
-            resampled.push(s0 + (s1 - s0) * frac);
+        if ratio > 1.0 {
+            // Box-filter averaging prevents aliasing when downsampling 48kHz/44.1kHz -> 16kHz
+            for i in 0..out_len {
+                let start_idx = ((i as f64) * ratio).floor() as usize;
+                let end_idx = (((i + 1) as f64) * ratio)
+                    .ceil()
+                    .min(mono.len() as f64) as usize;
+                if end_idx > start_idx {
+                    let slice = &mono[start_idx..end_idx];
+                    let avg = slice.iter().copied().sum::<f32>() / slice.len() as f32;
+                    resampled.push(avg);
+                } else {
+                    resampled.push(mono[start_idx.min(mono.len() - 1)]);
+                }
+            }
+        } else {
+            for i in 0..out_len {
+                let src_pos = i as f64 * ratio;
+                let idx = src_pos.floor() as usize;
+                let frac = (src_pos - idx as f64) as f32;
+                let s0 = mono[idx.min(mono.len() - 1)];
+                let s1 = mono[(idx + 1).min(mono.len() - 1)];
+                resampled.push(s0 + (s1 - s0) * frac);
+            }
         }
         resampled
     }
@@ -718,12 +735,14 @@ mod win_impl {
         let preroll_cap = (TARGET_RATE as usize * 300) / 1000; // 300ms
         let silence_samples_limit = (TARGET_RATE as usize * silence_ms) / 1000;
         let max_seg_samples = (TARGET_RATE as usize * max_segment_ms) / 1000;
-        let min_speech_samples = (TARGET_RATE as usize * 450) / 1000;
+        let min_speech_samples = (TARGET_RATE as usize * 600) / 1000;
 
         let mut preroll: VecDeque<i16> = VecDeque::with_capacity(preroll_cap);
         let mut active_speech: Vec<i16> = Vec::new();
         let mut speaking = false;
+        let mut speech_frames = 0u32;
         let mut silence_samples = 0usize;
+        let mut idle_ticks = 0u32;
         let mut seg_start_ms = 0u64;
         let mut seq = 0u32;
         let mut total_samples_written = 0u64;
@@ -767,12 +786,42 @@ mod win_impl {
                 continue;
             }
 
-            // Produce 20ms (320 samples) when loopback is idle so VAD & timer never stall
+            // Avoid injecting 0-sample gaps into live speech; only emit 20ms silence after >=2 idle ticks
             let tick_samples = 320usize;
+            while mic_q.len() > 4800 {
+                mic_q.pop_front();
+            }
+            while loop_q.len() > 4800 {
+                loop_q.pop_front();
+            }
+
             let frame_len = match source.as_str() {
-                "mic" => mic_q.len(),
-                "window" => loop_q.len().max(tick_samples),
-                "all" => mic_q.len().max(tick_samples),
+                "mic" => {
+                    if mic_q.is_empty() {
+                        0
+                    } else {
+                        idle_ticks = 0;
+                        mic_q.len()
+                    }
+                }
+                "window" => {
+                    if !loop_q.is_empty() {
+                        idle_ticks = 0;
+                        loop_q.len()
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        if idle_ticks >= 2 { tick_samples } else { 0 }
+                    }
+                }
+                "all" => {
+                    if !mic_q.is_empty() || !loop_q.is_empty() {
+                        idle_ticks = 0;
+                        mic_q.len().max(loop_q.len())
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        if idle_ticks >= 2 { tick_samples } else { 0 }
+                    }
+                }
                 _ => 0,
             };
 
@@ -825,6 +874,7 @@ mod win_impl {
 
             if near_realtime {
                 if rms >= vad_threshold {
+                    speech_frames = speech_frames.saturating_add(1);
                     if !speaking {
                         speaking = true;
                         silence_samples = 0;
@@ -841,12 +891,13 @@ mod win_impl {
                     silence_samples += i16_chunk.len();
                     if silence_samples >= silence_samples_limit {
                         let end_ms = (total_samples_written * 1000) / TARGET_RATE as u64;
-                        if active_speech.len() >= min_speech_samples {
+                        if speech_frames >= 3 && active_speech.len() >= min_speech_samples {
                             seq += 1;
                             emit_segment(&active_speech, seq, seg_start_ms, end_ms);
                         }
                         active_speech.clear();
                         speaking = false;
+                        speech_frames = 0;
                         silence_samples = 0;
                     }
                 } else {

@@ -44,7 +44,7 @@ const LANGUAGE_OPTIONS = [
 const PROVIDER_OPTIONS: { value: SttProviderChoice; label: string }[] = [
   { value: "auto", label: "Xoay vòng (Deepgram ⇄ Groq)" },
   { value: "deepgram", label: "Chỉ Deepgram (Nova-3)" },
-  { value: "groq", label: "Chỉ Groq (Whisper-v3-Turbo)" },
+  { value: "groq", label: "Chỉ Groq (Whisper-large-v3)" },
 ];
 
 function formatDuration(ms: number): string {
@@ -438,11 +438,20 @@ export default function SttPage({ panelMode }: { panelMode?: boolean }) {
                   value={provider}
                   onChange={(e) => setProvider(e.target.value as SttProviderChoice)}
                 >
-                  {PROVIDER_OPTIONS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
+                  {PROVIDER_OPTIONS.map((p) => {
+                    const activeModel = backendStatus?.providers.find((bp) => bp.provider === p.value)?.model;
+                    const label =
+                      p.value === "groq" && activeModel
+                        ? `Chỉ Groq (${activeModel})`
+                        : p.value === "deepgram" && activeModel
+                          ? `Chỉ Deepgram (${activeModel})`
+                          : p.label;
+                    return (
+                      <option key={p.value} value={p.value}>
+                        {label}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="stt-field">
