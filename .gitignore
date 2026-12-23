@@ -47,6 +47,10 @@ Thumbs.db
 keystore.properties
 .generated-password.txt
 
-# Archify & Graphify scratch/cache
+# Archify & Graphify scratch/cache & machine-local receipts
 .archify/
 graphify-out/cache/
+docs/diagrams/*.delivery.json
+docs/diagrams/*.finalize.json
+docs/diagrams/*.finalize-summary.json
+docs/diagrams/*.browser-check.json
