@@ -37,6 +37,7 @@
 | Auth flow, Yjs sync, offline sync, Git sync, env/ports, **known API bugs/mismatches** | [docs/kb/05-cross-service-contracts.md](docs/kb/05-cross-service-contracts.md) | [docs/kb/07-playbooks.md](docs/kb/07-playbooks.md) |
 | `web/` SPA differences, syncing shared editor fixes, or `ex-ui/` stripped features | [docs/kb/06-sibling-projects-web-exui.md](docs/kb/06-sibling-projects-web-exui.md) | [docs/kb/01-mini-editor-frontend.md](docs/kb/01-mini-editor-frontend.md) |
 | Step-by-step surgical edit checklists & pre-done verification commands | [docs/kb/07-playbooks.md](docs/kb/07-playbooks.md) | — |
+| Codebase knowledge graph, symbol relationships, interactive diagrams | [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md), [graphify-out/wiki/index.md](graphify-out/wiki/index.md) | [docs/diagrams/system-architecture.html](docs/diagrams/system-architecture.html), `.agents/skills/{archify,archify-pr,graphify}` |
 
 ## 5. Top 10 Non-Negotiable Invariants
 
@@ -58,3 +59,4 @@
 - **`go` unit/service tests**: `$env:CGO_ENABLED="1"; go test -C go ./internal/infrastructure/security/... ./internal/modules/...`
 - **`node` build & tests**: `npm --prefix node run build && npm --prefix node test`
 - **`web` verify**: `pnpm --dir web typecheck && pnpm --dir web build`
+- **Refresh Graphify knowledge graph**: `& "$env:APPDATA\uv\tools\graphifyy\Scripts\python.exe" scripts/build-graphify.py` (excludes `ex-ui/` and stale files)

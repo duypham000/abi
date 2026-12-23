@@ -12,6 +12,8 @@
 | [05-cross-service-contracts.md](05-cross-service-contracts.md) | E2E flows (Auth, Yjs, Offline, Git, Translate), env/port matrix, **15 verified contract mismatches** | Debugging cross-service bugs or editing shared contracts |
 | [06-sibling-projects-web-exui.md](06-sibling-projects-web-exui.md) | `web/` (`tomo-web`) architecture & drift vs `ex-ui/` (`tomo-ui-temp`) stripped modules | Touching `web/` or checking legacy features in `ex-ui/` |
 | [07-playbooks.md](07-playbooks.md) | 6 step-by-step surgical edit checklists + pre-done verification matrix | Making multi-file/multi-repo changes |
+| [GRAPH_REPORT.md](../../graphify-out/GRAPH_REPORT.md) | Graphify AST knowledge graph (`graph.json`, `graph.html`, `wiki/index.md`) | Exploring symbol/community structure |
+| [docs/diagrams/](../diagrams/system-architecture.html) | Archify interactive HTML diagrams (`system-architecture`, `yjs-sync-flow`, `auth-github-flow`) | Visual system & flow onboarding |
 
 ## 2. Ecosystem Topology
 

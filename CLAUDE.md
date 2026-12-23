@@ -16,4 +16,10 @@ Start by reading [AGENTS.md](AGENTS.md) and loading only the 1–2 relevant file
 - `node`: `npm --prefix node run build` | `npm --prefix node test`
 - `web`: `pnpm --dir web typecheck && pnpm --dir web build`
 
+## Graphify & Archify
+- **Knowledge Graph (`graphify-out/`)**: Before grepping broadly across codebases, check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) or browse [graphify-out/wiki/index.md](graphify-out/wiki/index.md) (or open [graphify-out/graph.html](graphify-out/graph.html)).
+- **Interactive Diagrams (`docs/diagrams/`)**: Open [system-architecture.html](docs/diagrams/system-architecture.html), [yjs-sync-flow.html](docs/diagrams/yjs-sync-flow.html), and [auth-github-flow.html](docs/diagrams/auth-github-flow.html) in a browser.
+- **Project Skills**: `.agents/skills/archify`, `.agents/skills/archify-pr`, `.agents/skills/graphify`.
+- **Rebuild Graph**: Run `& "$env:APPDATA\uv\tools\graphifyy\Scripts\python.exe" scripts/build-graphify.py` (do NOT run raw `/graphify .` so `ex-ui/` and stale files remain excluded).
+
 Ignore `mini-editor/SKILL.md`, `mini-editor/{art,schema,README}.md`, `gem.md`, `node/docs/*`, and `ex-ui/*` (stale or out-of-scope).
